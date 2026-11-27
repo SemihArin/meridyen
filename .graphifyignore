@@ -7,3 +7,5 @@ sunucu/venv/
 graphify-out/
 # HTML içini Graphify ayrıştıramıyor; satır içi JS .graf-kaynak/ altına çıkarılıyor
 www/index.html
+# Yüklenen beceriler (graphify, ui-ux-pro-max) Meridyen kodu değil
+.claude/skills/
