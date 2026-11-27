@@ -7,11 +7,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.view.Window;
 import android.webkit.WebView;
 
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.view.WindowCompat;
@@ -82,6 +86,57 @@ public class MeridyenIlerleme extends Plugin {
             }
         } catch (Exception e) {}
         if (getActivity() != null) niyetiIsle(getActivity().getIntent());
+        geriTusunuKur();
+    }
+
+    /* ================= GERİ TUŞU =================
+     * Capacitor 7 geri tuşunu hiç ele almıyor (o iş ayrı bir eklentiye
+     * taşındı); Android'in öntanımlısı etkinliği kapatmak. Sonuç: uygulamanın
+     * neresinde olursan ol, geri tuşu doğrudan çıkıyordu.
+     *
+     * Artık her basışta sayfaya soruyoruz (window.MeridyenGeri): sayfa en
+     * üstteki katmanı kapatabildiyse true döner ve orada kalırız. false
+     * dönerse (sohbet listesindeyiz) uygulama ARKA PLANA gider — kapatmıyoruz:
+     * ön plan servisi zaten süreci tutuyor, geri dönüş anında olur.
+     *
+     * Sayfa yanıt vermezse (işleyici süreci ölmüş ya da donmuş) 800 ms sonra
+     * yine arka plana gidiyoruz: kullanıcı geri tuşunda asla takılı kalmamalı. */
+    private int geriSirasi = 0;
+
+    private void geriTusunuKur() {
+        final android.app.Activity a = getActivity();
+        if (!(a instanceof AppCompatActivity)) return;
+        a.runOnUiThread(() -> ((AppCompatActivity) a).getOnBackPressedDispatcher().addCallback(
+            (AppCompatActivity) a, new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() { geriBasildi(a); }
+            }));
+    }
+
+    private void geriBasildi(final android.app.Activity a) {
+        final int sira = ++geriSirasi;
+        final boolean[] yanitlandi = { false };
+        final Handler h = new Handler(Looper.getMainLooper());
+        h.postDelayed(() -> {
+            if (!yanitlandi[0] && sira == geriSirasi) arkaPlanaGit(a);
+        }, 800);
+        try {
+            WebView wv = getBridge() == null ? null : getBridge().getWebView();
+            if (wv == null) { yanitlandi[0] = true; arkaPlanaGit(a); return; }
+            wv.evaluateJavascript(
+                "(function(){try{return !!(window.MeridyenGeri&&window.MeridyenGeri());}catch(e){return false;}})()",
+                sonuc -> {
+                    yanitlandi[0] = true;
+                    if (!"true".equals(sonuc)) arkaPlanaGit(a);
+                });
+        } catch (Exception e) {
+            yanitlandi[0] = true;
+            arkaPlanaGit(a);
+        }
+    }
+
+    private static void arkaPlanaGit(android.app.Activity a) {
+        try { if (!a.moveTaskToBack(true)) a.finish(); } catch (Exception e) {}
     }
 
     /* ================= ARKA PLANDA ÇALIŞMAYA DEVAM =================

@@ -7622,24 +7622,51 @@ $('#cikisBtn').addEventListener('click', async () => {
   bildir('Çıkış yapıldı.');
 });
 
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  if ($('#aramaKatman').classList.contains('acik')) return;
-  if ($('#buyutec').classList.contains('acik')) return buyutecKapat();
-  if ($('#sohbetMenu').classList.contains('acik')) return menuKapat();
-  if ($('#benMenu').classList.contains('acik')) return benMenuKapat();
-  if ($('#bildirimKutu').classList.contains('acik')) return zilKapat();
-  if ($('#kisiAraKutu').classList.contains('acik')) return kisiAramaKapat();
-  if (gezYigin.length) return gezGeri();
-  if ($('#sepetCekmece').classList.contains('acik')) return sepetKapat();
-  if ($('#bedenPerde').classList.contains('acik')) return bedenKapat();
-  if ($('#urunPerde').classList.contains('acik')) return urunKapat();
-  if ($('#vitrinArama').classList.contains('acik')) return vitrinAramaKapat();
-  if ($('#kisiPerde').classList.contains('acik')) return $('#kisiPerde').classList.remove('acik');
-  if (perde.classList.contains('acik')) return girisKapat();
+/* ================= GERİ =================
+   En üstteki açık katmanı kapatır; bir şey kapattıysa true döner. Esc tuşu
+   ve telefonun GERİ tuşu aynı sırayı kullanıyor.
 
-  if (panel.classList.contains('acik')) $('#vitrineDon').click();
+   APK'da geri tuşu eskiden doğrudan uygulamadan çıkıyordu: Capacitor 7
+   geri tuşunu hiç ele almıyor (o iş ayrı bir eklentiye taşındı), Android de
+   etkinliği kapatıyordu — aşağıdaki yığın ve popstate düzeni APK'da hiç
+   devreye girmiyordu. Artık yerli taraf (MeridyenIlerleme) geri tuşunu
+   yakalayıp window.MeridyenGeri'ye soruyor; false gelirse uygulama arka
+   plana gidiyor.
+
+   telefon=true: tabanda (sohbet listesi) Esc'teki gibi vitrine DÖNMÜYOR,
+   false döndürüyor — "en son mesaj ekranına kadar düşsün, sonra çıksın". */
+function geriAdim(telefon){
+  /* Süren çağrı: geri tuşu kapatmasın; telefonda uygulama arka plana gider,
+     görüşme sürer. */
+  if ($('#aramaKatman').classList.contains('acik')) return false;
+  if ($('#buyutec').classList.contains('acik')) { buyutecKapat(); return true; }
+  if ($('#kirpPerde').classList.contains('acik')) { kirpKapat(); return true; }
+  if (oynTamMi()) { tamEkranDegistir(false); return true; }
+  if ($('#sohbetMenu').classList.contains('acik')) { menuKapat(); return true; }
+  if ($('#benMenu').classList.contains('acik')) { benMenuKapat(); return true; }
+  if ($('#bildirimKutu').classList.contains('acik')) { zilKapat(); return true; }
+  if ($('#kisiAraKutu').classList.contains('acik')) { kisiAramaKapat(); return true; }
+  if ($('#kisiPerde').classList.contains('acik')) { $('#kisiPerde').classList.remove('acik'); return true; }
+  /* Ekranlar, açık sohbet ve alt bar sekmesi: yığından bir kat aşağı
+     (akış/oyun sekmesinden geri → sohbetler). */
+  if (gezYigin.length) { gezGeri(); return true; }
+  if ($('#sepetCekmece').classList.contains('acik')) { sepetKapat(); return true; }
+  if ($('#bedenPerde').classList.contains('acik')) { bedenKapat(); return true; }
+  if ($('#urunPerde').classList.contains('acik')) { urunKapat(); return true; }
+  if ($('#vitrinArama').classList.contains('acik')) { vitrinAramaKapat(); return true; }
+  if ($('#mobilMenu').classList.contains('acik')) { mobilMenuDurum(false); return true; }
+  if (perde.classList.contains('acik')) { girisKapat(); return true; }
+  if (!telefon && panel.classList.contains('acik')) { $('#vitrineDon').click(); return true; }
+  return false;
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') geriAdim(false);
 });
+/* Yerli taraf her geri basışında bunu çağırıyor. Hata olursa false: uygulama
+   arka plana gider, kullanıcı hiçbir durumda geri tuşunda takılı kalmaz. */
+window.MeridyenGeri = function(){
+  try { return geriAdim(true); } catch (e) { return false; }
+};
 
 /* ================= KİŞİ KATMANI ================= */
 let kanalAcik = false;
