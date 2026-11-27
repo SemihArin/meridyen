@@ -1,0 +1,19 @@
+# Meridyen medya sunucusu — systemd hizmeti ŞABLONU (kur.sh doldurup kurar).
+[Unit]
+Description=Meridyen medya sunucusu
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@KULLANICI@
+WorkingDirectory=@DIZIN@
+ExecStart=@DIZIN@/venv/bin/python @DIZIN@/medya_sunucusu.py
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+TimeoutStopSec=20
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target

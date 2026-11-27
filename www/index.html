@@ -16020,6 +16020,8 @@ function bakimIzle(){
   db.ref('sistem/bakim').on('value',
     (s) => { bakimDurumu = s.val() || null; bakimUygula(); },
     ()  => { bakimDurumu = null; bakimUygula(); });
+  // Medya sunucusunun adresi de buradan, en baştan dinleniyor: ilk yüklemede beklenmesin.
+  try { medyaSunucusuDinle(); } catch (e) {}
 }
 
 /* Yönetici perdeyi görmemeli, yoksa kapattığı siteyi kendisi de açamaz.
@@ -22745,6 +22747,170 @@ async function rtdbParcaliYaz(medyaId, fm, mime, ilerleme, iptalRef, ekBilgi){
   }, ekBilgi || {})));
 }
 
+/* ================= MEDYA SUNUCUSU (kovan) =================
+   NEDEN: medya buraya kadar RTDB'nin içinde base64 dilimler hâlinde duruyordu
+   (1 GB ücretsiz kota, %33 şişme, videoda gerçek atlama yok). Artık 7/24
+   açık olan kendi cihazımızda bir medya sunucusu var (medya-sunucusu/ zip'i).
+   Yeni fotoğraf, video, ses ve dosyalar ORAYA yükleniyor.
+
+   ADRES: sunucu kendi HTTPS adresini sistem/medyaSunucusu = {url, ts}'ye
+   yazıyor (Cloudflare tüneli her açılışta yeni adres alıyor). Mesajın medya
+   kaydında adres DEĞİL yalnız dosya kimliği duruyor:
+     medya/<id>/bilgi = { depo:'storage', sunucu:true, dosya:<kimlik>, mime, boyut, ... }
+   Adres okurken kuruluyor; tünel adresi değişse de eski medya açılıyor.
+
+   YEDEK: sunucu kapalıysa (adres yok, 12 dk'dır nabız yok, ulaşılamıyor ya
+   da yükleme yarıda koptu) medya eskisi gibi RTDB'ye yazılıyor — gönderen
+   hiçbir şey fark etmiyor. Eski (RTDB'deki) medyaların hepsi okunmaya devam
+   ediyor. */
+const MEDYA_SUNUCU_TAZE_MS = 12 * 60 * 1000;   // sunucu 5 dk'da bir nabız yazıyor
+const MEDYA_SUNUCU_AKIS_ESIGI = 25 * 1024 * 1024;  // bundan büyük video tam inmeden (Range ile) oynar
+let medyaSunucusu = null;           // sistem/medyaSunucusu'nun son hâli
+let medyaSunucusuIlk = null;        // ilk değer gelince çözülen söz
+
+function medyaSunucusuDinle(){
+  if (medyaSunucusuIlk || !db) return medyaSunucusuIlk;
+  medyaSunucusuIlk = new Promise((coz) => {
+    db.ref('sistem/medyaSunucusu').on('value',
+      (an) => { medyaSunucusu = an.val(); coz(); },
+      () => coz());
+  });
+  return medyaSunucusuIlk;
+}
+
+/* Sunucunun güncel adresi (sonunda / yok) ya da null. İlk çağrıda değerin
+   gelmesini en çok `bekleMs` bekler. */
+async function medyaSunucuAdresi(bekleMs){
+  const ilk = medyaSunucusuDinle();
+  if (ilk) await Promise.race([ilk, new Promise((r) => setTimeout(r, bekleMs == null ? 4000 : bekleMs))]);
+  const m = medyaSunucusu;
+  if (!m || typeof m.url !== 'string' || !/^https:\/\/[^\s/]+/.test(m.url)) return null;
+  return m.url.replace(/\/+$/, '');
+}
+
+function medyaSunucusuTaze(){
+  const m = medyaSunucusu;
+  return !!(m && typeof m.ts === 'number' && Math.abs(sunucuSaati() - m.ts) < MEDYA_SUNUCU_TAZE_MS);
+}
+
+/* Kayıt sunucudaysa dosyanın adresi; değilse kaydın kendi adresi (eski
+   Storage kayıtları) ya da null. */
+async function medyaAdresi(bilgi){
+  if (!bilgi) return null;
+  if (bilgi.sunucu && typeof bilgi.dosya === 'string') {
+    const a = await medyaSunucuAdresi();
+    return a ? a + '/m/' + encodeURIComponent(bilgi.dosya) : null;
+  }
+  return bilgi.url || null;
+}
+
+/* Sunucuya parça parça (4 MB) yükler. Bağlantı koparsa sunucuya "nerede
+   kaldık" diye sorup oradan devam ediyor; yükleme baştan başlamıyor.
+   Dönen: dosya kimliği, ya da null (sunucu kullanılamıyor → çağıran RTDB'ye
+   yazsın). İptalde yarım yüklemeyi sunucudan da siler. */
+async function sunucuyaYukle(blob, mime, ilerleme, iptalRef, sid){
+  if (!auth || !auth.currentUser || !blob || !blob.size) return null;
+  const adres = await medyaSunucuAdresi();
+  if (!adres || !medyaSunucusuTaze()) return null;
+  const sm = (m) => (m && m.message) || String(m);
+  const istek = async (yol, sec, sureMs, zorla) => {
+    const belirtec = await auth.currentUser.getIdToken(!!zorla);
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), sureMs);
+    try {
+      return await fetch(adres + yol, Object.assign({}, sec, {
+        signal: ac.signal, cache: 'no-store',
+        headers: Object.assign({ Authorization: 'Bearer ' + belirtec }, sec.headers || {})
+      }));
+    } finally { clearTimeout(t); }
+  };
+  const bekle = (ms) => new Promise((r) => setTimeout(r, ms));
+  const iptalMi = () => !!(iptalRef && iptalRef.iptal);
+
+  let id, parca;
+  try {
+    const govde = { boyut: blob.size, mime: mime || 'application/octet-stream' };
+    // Yalnız kendi sohbetine bağlanabiliyor (oda gibi başka kimliklerde sunucu reddeder)
+    if (sid && ben && String(sid).split('_').includes(ben.uid)) govde.sid = sid;
+    let y = await istek('/yukle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify(govde) }, 12000);
+    if (y.status === 401) y = await istek('/yukle', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                                      body: JSON.stringify(govde) }, 12000, true);
+    if (y.status !== 201) {
+      videoGunluk.push('medya sunucusu yüklemeyi almadı: HTTP ' + y.status + ' — Firebase\'e yazılıyor');
+      return null;
+    }
+    const j = await y.json();
+    id = j.id; parca = Math.max(256 * 1024, Math.min(16 * 1024 * 1024, Number(j.parca) || 4 * 1024 * 1024));
+  } catch (e) {
+    videoGunluk.push('medya sunucusuna ulaşılamadı (' + sm(e) + ') — Firebase\'e yazılıyor');
+    return null;
+  }
+
+  const birak = () => { istek('/yukle/' + id, { method: 'DELETE' }, 10000).catch(() => {}); };
+  let ofs = 0, ardisikHata = 0, zorla = false;
+  while (ofs < blob.size) {
+    if (iptalMi()) { birak(); throw yuklemeIptalHatasi(); }
+    try {
+      const r = await istek('/yukle/' + id + '?ofs=' + ofs,
+        { method: 'PUT', body: blob.slice(ofs, Math.min(blob.size, ofs + parca)) }, 180000, zorla);
+      zorla = false;
+      const j = await r.json().catch(() => ({}));
+      if (r.ok || (r.status === 409 && typeof j.alinan === 'number')) {
+        ofs = j.alinan;
+        ardisikHata = 0;
+        if (ilerleme) ilerleme(ofs / blob.size);
+        continue;
+      }
+      if (r.status === 401) { zorla = true; throw new Error('oturum yenileniyor'); }
+      if (r.status >= 400 && r.status < 500) throw Object.assign(new Error('HTTP ' + r.status + ' ' + (j.hata || '')), { kalici: true });
+      throw new Error('HTTP ' + r.status);
+    } catch (e) {
+      if (e && e.iptalEdildi) throw e;
+      if (iptalMi()) { birak(); throw yuklemeIptalHatasi(); }
+      if ((e && e.kalici) || ++ardisikHata > 6) {
+        videoGunluk.push('medya sunucusuna yükleme yarıda kaldı (' + sm(e) + ') — Firebase\'e yazılıyor');
+        birak();
+        return null;
+      }
+      await bekle(Math.min(20000, 800 * Math.pow(2, ardisikHata)));
+      // Parça sunucuya ulaşıp yanıtı kaybolmuş olabilir: nerede kaldığımızı sor.
+      try {
+        const d = await istek('/yukle/' + id, { method: 'GET' }, 10000);
+        if (d.ok) ofs = (await d.json()).alinan;
+      } catch (e2) {}
+    }
+  }
+  for (let deneme = 0; ; deneme++) {
+    try {
+      const r = await istek('/yukle/' + id + '/bitir', { method: 'POST' }, 20000, deneme > 0);
+      if (r.ok) return id;
+      if (r.status >= 400 && r.status < 500 && r.status !== 401) throw Object.assign(new Error('HTTP ' + r.status), { kalici: true });
+      throw new Error('HTTP ' + r.status);
+    } catch (e) {
+      if ((e && e.kalici) || deneme >= 4) {
+        videoGunluk.push('medya sunucusunda yükleme kapatılamadı (' + sm(e) + ') — Firebase\'e yazılıyor');
+        birak();
+        return null;
+      }
+      await bekle(1000 * (deneme + 1));
+    }
+  }
+}
+
+/* Sunucuya yükler ve medya kaydını (bilgi) yazar. true: oldu; false:
+   sunucu kullanılamadı, çağıran eski yoldan (RTDB) yazsın. */
+async function sunucuyaYaz(medyaId, blob, mime, ilerleme, iptalRef, ekBilgi){
+  const dosya = await sunucuyaYukle(blob, mime, ilerleme ? (o) => ilerleme(o * 0.98) : null,
+                                    iptalRef, ekBilgi && ekBilgi.sid);
+  if (!dosya) return false;
+  await parcaDene(() => db.ref('medya/' + medyaId + '/bilgi').set(Object.assign({
+    depo: 'storage', sunucu: true, dosya, mime: mime || 'application/octet-stream',
+    boyut: blob.size, uzunluk: blob.size, uid: ben.uid, ts: Date.now()
+  }, ekBilgi || {})));
+  return true;
+}
+
 async function medyaYaz(medyaId, veri, ilerleme, iptalRef, ekBilgi){
   if (iptalRef && iptalRef.iptal) throw yuklemeIptalHatasi();
   /* Sıkıştırılmış görseller buraya bir data: URL olarak geliyor ve yeterince
@@ -22754,6 +22920,16 @@ async function medyaYaz(medyaId, veri, ilerleme, iptalRef, ekBilgi){
      `bilgi` (sahip + varsa sohbet) aynı yazmada gidiyor: kural sahibi
      yalnız oradan tanıyor. Eskiden tek düğümlü görsellerde `bilgi` yoktu ve
      kimliğini bilen herkes görselin üstüne yazabiliyordu. */
+  /* Sunucu açıksa her şey (küçük görseller dahil) oraya gidiyor. */
+  if (await medyaSunucuAdresi() && medyaSunucusuTaze()) {
+    try {
+      const b = await (await fetch(veri)).blob();
+      if (await sunucuyaYaz(medyaId, b, b.type || 'application/octet-stream', ilerleme, iptalRef, ekBilgi)) {
+        if (ilerleme) ilerleme(1);
+        return;
+      }
+    } catch (e) { if (e && e.iptalEdildi) throw e; }
+  }
   if (typeof veri === 'string' && veri.length <= TEK_DUGUM_SINIR) {
     await parcaDene(() => db.ref('medya/' + medyaId).update({
       veri, bilgi: Object.assign({ uid: ben.uid, ts: Date.now() }, ekBilgi || {})
@@ -22791,7 +22967,30 @@ async function medyaYazDosya(medyaId, dosya, ilerleme, iptalRef, ustveri){
      kaplama yeniden yazılıyor — kaynağın kabı ve kodeği ne olursa olsun
      (iPhone'un HEVC .mov'u dahil), çıktı her zaman parçalı mp4.
      Gönderen taraf videoHazirla'da bunu ZATEN sınadığı için burada
-     başarısızlık beklenmiyor; olursa düz yola düşerken sessiz kalmıyoruz. */
+     başarısızlık beklenmiyor; olursa düz yola düşerken sessiz kalmıyoruz.
+
+     MEDYA SUNUCUSU açıksa dosya oraya OLDUĞU GİBİ gidiyor (Range destekli,
+     parçalı biçime gerek yok). Videoda moov başta değilse başa alınıyor ki
+     büyük video tamamı inmeden oynayabilsin. */
+  if (await medyaSunucuAdresi() && medyaSunucusuTaze()) {
+    let gonderilecek = dosya, hizli = false;
+    if (videoMu && /mp4|quicktime/.test(mime)) {
+      try {
+        hizli = await mp4HizliBaslangicMi(dosya);
+        if (!hizli) {
+          const yeni = await mp4MoovBasaAl(dosya);
+          if (yeni) { gonderilecek = yeni; hizli = true; }
+        }
+      } catch (e) {}
+    }
+    const sunucuEk = Object.assign({}, ek);
+    if (hizli) sunucuEk.hizliBaslangic = true;
+    if (await sunucuyaYaz(medyaId, gonderilecek, gonderilecek.type || mime, ilerleme, iptalRef,
+                          Object.keys(sunucuEk).length ? sunucuEk : null)) {
+      if (ilerleme) ilerleme(1);
+      return;
+    }
+  }
   if (videoMu) {
     try {
       const fm = await mp4ParcaliYap(dosya, ilerleme ? (o) => ilerleme(o * 0.35) : null);
@@ -22896,7 +23095,7 @@ async function medyaGetir(medyaId, ilerleme){
   // hiçbir indirme/birleştirme gerekmiyor (tarayıcı Range ile kendisi çeker).
   if (bilgiIlk && bilgiIlk.depo === 'storage') {
     if (ilerleme) ilerleme(1);
-    return bilgiIlk.url;
+    return medyaAdresi(bilgiIlk);      // kovandaki medya sunucusu ya da eski Storage adresi
   }
   // 1) tek parça (küçük dosyalar ve eski kayıtlar)
   const tek = await parcaDene(() => kok.child('veri').get());
@@ -22936,6 +23135,23 @@ async function medyaGetir(medyaId, ilerleme){
    temizlenir; kullanıcının gördüğü mesaj her hâlükârda kaybolmalı. */
 async function medyaSil(medyaId){
   if (!medyaId || !db) return;
+  /* Sunucudaki dosya: önce oradan sil (yetkiyi sunucu denetliyor: sahibi ya
+     da yüklendiği sohbetin katılımcısı). Sunucu o an kapalıysa dosya orada
+     kalır ama adresini taşıyan kayıt silindiği için kimse ona ulaşamaz. */
+  try {
+    const bilgi = (await db.ref('medya/' + medyaId + '/bilgi').get()).val();
+    if (bilgi && bilgi.sunucu && typeof bilgi.dosya === 'string' && auth && auth.currentUser) {
+      const adres = await medyaSunucuAdresi(2000);
+      if (adres) {
+        const belirtec = await auth.currentUser.getIdToken();
+        const ac = new AbortController();
+        const t = setTimeout(() => ac.abort(), 10000);
+        await fetch(adres + '/m/' + encodeURIComponent(bilgi.dosya),
+          { method: 'DELETE', headers: { Authorization: 'Bearer ' + belirtec }, signal: ac.signal })
+          .catch(() => {}).finally(() => clearTimeout(t));
+      }
+    }
+  } catch (e) {}
   await db.ref('medya/' + medyaId).remove().catch(() => {});
 }
 
@@ -23478,11 +23694,21 @@ function medyaParcaliOynatBaslat(video, medyaId, secenek){
         // kez daha deniyoruz; ikinci denemede de tutmuyorsa elimizdekiyle
         // (yine de çoğunlukla oynatılabilir) devam ediyoruz — hiç
         // göstermemekten iyidir.
+        const kaynakAdres = await medyaAdresi(bilgi);
+        if (iptalEdildi) return;
+        if (!kaynakAdres) throw new Error('medya sunucusunun adresi yok');
+        /* Büyük video (sunucuda, Range destekli): tamamı inmeden, tarayıcının
+           kendi akıtmasıyla oynasın; ileri sarma da gerçek. Küçükler aşağıdaki
+           "önce tamamını indir" yolundan (kesintisiz oynatma) geçiyor. */
+        if (bilgi.sunucu && (bilgi.boyut || 0) > MEDYA_SUNUCU_AKIS_ESIGI) {
+          oynatmaLogla(kisaId + ' sunucudan akıtılıyor (' + Math.round(bilgi.boyut / 1048576) + ' MB)');
+          return dogrudanGoster(kaynakAdres, true);
+        }
         const beklenenBoyut = bilgi.boyut || 0;
         let sonHata = null;
         for (let deneme = 0; deneme < 2; deneme++) {
           try {
-            const blob = await depoAkisGetir(bilgi.url, bilgi.mime, (parcalar, alinan, toplam) => {
+            const blob = await depoAkisGetir(kaynakAdres, bilgi.mime, (parcalar, alinan, toplam) => {
               if (iptalEdildi) return;
               onIndirme(toplam ? alinan / toplam : 0, false);
             }, { get iptal(){ return iptalEdildi; } });   // denetci.iptal FONKSİYON (bkz. yukarı) — ayrı, canlı bir bayrak lazım
@@ -23507,7 +23733,7 @@ function medyaParcaliOynatBaslat(video, medyaId, secenek){
         // İki deneme de olmadı: davranış eskisinden KÖTÜ olmasın diye native
         // adrese doğrudan düşüyoruz (en azından tarayıcı kendi başına
         // açmayı deneyebilir).
-        try { return dogrudanGoster(bilgi.url, true); } catch (e2) { onHata(sonHata || e2); return; }
+        try { return dogrudanGoster(kaynakAdres, true); } catch (e2) { onHata(sonHata || e2); return; }
       }
 
       const tek = await parcaDene(() => kok.child('veri').get());
