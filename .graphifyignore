@@ -1,0 +1,9 @@
+# Graphify grafına GİRMEYECEKLER (scripts/graf_guncelle.sh, --no-gitignore ile çalışıyor)
+android/
+node_modules/
+teslim/
+sunucu/venv/
+**/__pycache__/
+graphify-out/
+# HTML içini Graphify ayrıştıramıyor; satır içi JS .graf-kaynak/ altına çıkarılıyor
+www/index.html

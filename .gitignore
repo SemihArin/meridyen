@@ -12,3 +12,7 @@
 .DS_Store
 __pycache__/
 *.pyc
+
+# Graphify bilgi grafı (her oturum başında scripts/graf_guncelle.sh üretiyor)
+graphify-out/
+.graf-kaynak/

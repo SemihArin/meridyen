@@ -136,6 +136,31 @@ else
   gunluk "Python sanal ortamı zaten var"
 fi
 
+# ---- Graphify bilgi grafı ----------------------------------------------------
+# Kod tabanının grafı (CLAUDE.md'deki kurallar). Sürüm SABİT: araç kancaları
+# her dosya okumasında çalışıyor, sessizce değişen bir sürüm istemiyoruz.
+GRAPHIFY_SURUM="0.9.121"
+GVENV="$ARACLAR/graphify-venv"
+if [ "$("$GVENV/bin/pip" show graphifyy 2>/dev/null | sed -n 's/^Version: //p')" != "$GRAPHIFY_SURUM" ]; then
+  gunluk "graphify $GRAPHIFY_SURUM kuruluyor"
+  { [ -x "$GVENV/bin/python" ] || python3 -m venv "$GVENV"; } \
+    && "$GVENV/bin/pip" install --quiet --disable-pip-version-check "graphifyy==$GRAPHIFY_SURUM" \
+    || gunluk "UYARI: graphify kurulamadı (yalnız bilgi grafını etkiler)"
+else
+  gunluk "graphify zaten var"
+fi
+if [ -x "$GVENV/bin/graphify" ]; then
+  GRAPHIFY="$GVENV/bin/graphify" "$CLAUDE_PROJECT_DIR/scripts/graf_guncelle.sh" >/dev/null 2>&1 \
+    && gunluk "bilgi grafı güncel" || gunluk "UYARI: bilgi grafı üretilemedi"
+  # Her commit'ten sonra graf kendiliğinden tazelensin (.git/hooks depoya girmiyor, burada kuruluyor)
+  KANCA="$CLAUDE_PROJECT_DIR/.git/hooks/post-commit"
+  if [ -d "$CLAUDE_PROJECT_DIR/.git/hooks" ] && ! grep -q graf_guncelle "$KANCA" 2>/dev/null; then
+    printf '#!/bin/sh\n# Graphify grafını tazele (session-start.sh kurdu)\nGRAPHIFY="%s" "%s/scripts/graf_guncelle.sh" >/dev/null 2>&1 || true\n' \
+      "$GVENV/bin/graphify" "$CLAUDE_PROJECT_DIR" >> "$KANCA"
+    chmod +x "$KANCA"
+  fi
+fi
+
 # ---- 5) Oturum ortamı -------------------------------------------------------
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   {
@@ -143,6 +168,7 @@ if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
     echo "export ANDROID_SDK_ROOT=\"$ANDROID_HOME\""
     echo "export MERIDYEN_PLAYWRIGHT=\"$ARACLAR/node_modules/playwright-core\""
     echo "export MERIDYEN_PYTHON=\"$ARACLAR/pyenv/bin/python\""
+    echo "export PATH=\"$GVENV/bin:\$PATH\""
   } >> "$CLAUDE_ENV_FILE"
 fi
 
