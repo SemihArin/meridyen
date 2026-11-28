@@ -14136,6 +14136,11 @@ const BUZ_SUNUCULARI = {
 
 let pc = null, yerelAkis = null, uzakAkis = null;
 let aramaSid = null, aramaHedef = null, aramaTur = null, aramaRolu = null;
+/* Her aramanın kendi kimliği. aramalar/<sid> iki kişi arasında HEP aynı
+   düğüm; gecikmeli silmeler ve kopma talimatları yalnız kendi aramasına
+   dokunsun diye (eskiden bitmiş bir aramanın 1,2 sn sonraki silmesi o arada
+   başlayan yeni aramayı da siliyordu). */
+let aramaCid = null, cagriKabulSuruyor = false;
 let gelenCagri = null, aramaDinleyicileri = [], sureSayaci = null, aramaBaslangic = 0;
 let kameraYonu = 'user', kaliteSayaci = null, kontrolGizleTimer = null;
 let uyanikKilit = null, cagriZamanAsimi = null, sonIstatistik = null;
@@ -14696,8 +14701,9 @@ async function aramaBaslat(tur){
   try {
     const teklif = await pc.createOffer();
     await pc.setLocalDescription(teklif);
+    aramaCid = Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
     await db.ref('aramalar/' + aramaSid).set({
-      arayan: ben.uid, tur, durum: 'cagriyor',
+      arayan: ben.uid, tur, durum: 'cagriyor', cid: aramaCid,
       teklif: { type: teklif.type, sdp: teklif.sdp }, ts: Date.now()
     });
     cagriAdimi = true;
@@ -14705,9 +14711,14 @@ async function aramaBaslat(tur){
     bildirimKuyruguna(aramaHedef, 'arama', benimAdim,
       tur === 'goruntu' ? 'Görüntülü arıyor' : 'Sesli arıyor',
       { sid: aramaSid, aramaTuru: tur });
-    // sekme kapanırsa çağrı ortada kalmasın
+    /* Sekme kapanırsa çağrı ortada kalmasın: çalan çağrı silinir.
+       Arama kaydı ise SİLİNMİYOR, "koptu" işaretleniyor. Eskiden siliniyordu:
+       kayan ekrandan dönüşte yarım saniyelik soket kopması bile kaydı
+       siliyor, iki taraf da sağlam WebRTC bağlantısına rağmen görüşmeyi
+       kapatıyordu. Görüşme başlamışsa "koptu" yok sayılıyor (gerçek kopmayı
+       WebRTC'nin kendisi bildiriyor), çalarken ise çağrıyı bitiriyor. */
     db.ref('cagri/' + aramaHedef).onDisconnect().remove().catch(() => {});
-    db.ref('aramalar/' + aramaSid).onDisconnect().remove().catch(() => {});
+    db.ref('aramalar/' + aramaSid).onDisconnect().update({ durum: 'koptu' }).catch(() => {});
   } catch (e) {
     console.error('Arama sinyali yazılamadı:', e);
     /* Kural, başkasının ÇALAN çağrısının üstüne yazmayı reddediyor (eskiden
@@ -14741,7 +14752,19 @@ function aramaAkisiniDinle(){
       if (Date.now() - dinlemeBasi > 2500) aramayiBitir(null, true);
       return;
     }
+    if (veri.cid && !aramaCid) aramaCid = veri.cid;
+    if (veri.cid && aramaCid && veri.cid !== aramaCid) return;   // başka (yeni) bir aramanın kaydı
     if (veri.durum === 'bitti') return aramayiBitir(null, true);
+    if (veri.durum === 'koptu') {
+      if (sureSayaci && pc) {
+        /* Görüşme sürüyor: kısa soket kopması. İşareti geri al; arayan
+           kopma talimatını yeniden kursun (talimat bir kez çalışınca tükenir). */
+        kok.update({ durum: 'kabul' }).catch(() => {});
+        if (aramaRolu === 'arayan') kok.onDisconnect().update({ durum: 'koptu' }).catch(() => {});
+        return;
+      }
+      return aramayiBitir(aramaRolu === 'arayan' ? null : 'Arayan bağlantısını kaybetti.', true);
+    }
     if (veri.durum === 'reddedildi') {
       if (aramaRolu === 'arayan') aramaKaydiYaz('reddedildi');
       return aramayiBitir('Arama reddedildi.', true);
@@ -14750,7 +14773,13 @@ function aramaAkisiniDinle(){
       if (aramaRolu === 'arayan') aramaKaydiYaz('mesgul');
       return aramayiBitir('Karşı taraf meşgul.', true);
     }
-    if (veri.durum === 'kabul') clearTimeout(cagriZamanAsimi);
+    if (veri.durum === 'kabul') {
+      clearTimeout(cagriZamanAsimi);
+      /* Çağrı açıldı: "bağlantım koparsa çalan çağrıyı sil" talimatı artık
+         gereksiz. Kalırsa aylar sonra bu kişiye gelen BAŞKA bir çağrıyı,
+         arayanın ilk kopmasında siliyordu. */
+      if (aramaRolu === 'arayan' && aramaHedef) db.ref('cagri/' + aramaHedef).onDisconnect().cancel().catch(() => {});
+    }
     if (aramaRolu === 'arayan' && veri.cevap && pc && !pc.currentRemoteDescription) {
       try { await pc.setRemoteDescription(new RTCSessionDescription(veri.cevap)); } catch (e) { console.error(e); }
     }
@@ -14826,6 +14855,11 @@ window.cagriBildiriminden = cagriBildiriminden;
 
 async function cagriKabul(){
   if (!gelenCagri) return;
+  /* Uygulama kapalıyken bildirimdeki "Cevapla": eylem hem saklanan yerli
+     olaydan hem bekleyen açılış yoklamasından geliyor, kabul iki kez
+     çalışıyordu (iki mikrofon, iki bağlantı, düşen görüşme). */
+  if (cagriKabulSuruyor) return;
+  cagriKabulSuruyor = true;
   cagriDuyurusunuKapat();
   cagriSesi(false);
   try {
@@ -14847,9 +14881,10 @@ async function cagriKabul(){
     /* Durum kontrolü eskiden yoktu: arayan sen "kabul"e bastıktan sonra
        kapatırsa bitmiş kaydı diriltip bağlanmayacak bir aramada kamera ve
        mikrofonla asılı kalıyordun. */
-    if (!veri || !veri.teklif || veri.durum === 'bitti' || veri.durum === 'reddedildi') {
+    if (!veri || !veri.teklif || veri.durum === 'bitti' || veri.durum === 'reddedildi' || veri.durum === 'koptu') {
       return aramayiBitir('Arama sonlanmış.');
     }
+    if (veri.cid) aramaCid = veri.cid;
     await pc.setRemoteDescription(new RTCSessionDescription(veri.teklif));
     const cevap = await pc.createAnswer();
     await pc.setLocalDescription(cevap);
@@ -14938,18 +14973,30 @@ async function aramayiBitir(mesaj, uzaktan){
      aşağıda null'a çekildiği için hep `aramalar/null` siliniyor, gerçek
      düğüm (SDP teklif/cevap + bütün ICE adayları) veritabanında kalıyordu.
      Kimliği şimdi yerel değişkene alıyoruz. */
-  const kapananSid = aramaSid, kapananHedef = aramaHedef;
+  const kapananSid = aramaSid, kapananHedef = aramaHedef, kapananCid = aramaCid;
+  /* Bekleyen kopma talimatları bu aramayla birlikte bitmeli; yoksa ileride
+     aynı kişiyle yapılan aramayı ilk kopmada siliyorlardı. */
+  if (kapananSid && aramaRolu === 'arayan') db.ref('aramalar/' + kapananSid).onDisconnect().cancel().catch(() => {});
+  if (kapananHedef && aramaRolu === 'arayan') db.ref('cagri/' + kapananHedef).onDisconnect().cancel().catch(() => {});
+  /* Gecikmeli silme yalnız KENDİ aramasını silsin: aradaki 1-2 sn'de aynı
+     kişiyle yeni bir arama başlamış olabilir (aynı düğüm). */
+  const kendiKaydiniSil = (sid) => db.ref('aramalar/' + sid).get().then((an) => {
+    const v = an.val();
+    if (!v || (kapananCid && v.cid && v.cid !== kapananCid)) return;
+    return an.ref.remove();
+  }).catch(() => {});
   if (kapananSid && !uzaktan) {
     db.ref('aramalar/' + kapananSid).update({ durum: 'bitti' }).catch(() => {});
-    setTimeout(() => db.ref('aramalar/' + kapananSid).remove().catch(() => {}), 1200);
+    setTimeout(() => kendiKaydiniSil(kapananSid), 1200);
   }
   if (kapananHedef && aramaRolu === 'arayan' && !uzaktan) {
     db.ref('cagri/' + kapananHedef).remove().catch(() => {});
   }
-  if (uzaktan && kapananSid) setTimeout(() => db.ref('aramalar/' + kapananSid).remove().catch(() => {}), 1500);
+  if (uzaktan && kapananSid) setTimeout(() => kendiKaydiniSil(kapananSid), 1500);
 
   aramaBaslangic = 0; kameraYonu = 'user';
   aramaSid = null; aramaHedef = null; aramaTur = null; aramaRolu = null; gelenCagri = null;
+  aramaCid = null; cagriKabulSuruyor = false;
   aramaEkraniKapat();
   if (mesaj) bildir(mesaj);
 }

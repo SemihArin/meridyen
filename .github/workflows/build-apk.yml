@@ -162,6 +162,11 @@ jobs:
       - name: Güvenli değer süzgeçlerini sına
         run: python3 scripts/test_guvenli_deger.py
 
+      # Kısa soket kopması (kayan ekrandan dönüş) görüşmeyi bitirmesin; eski
+      # aramanın kopma talimatı/gecikmeli silmesi yeni aramayı öldürmesin.
+      - name: Arama kopma davranışını sına
+        run: python3 scripts/test_arama_kopma.py
+
       # İşleyici süreci (WebView renderer) ÖLÜMÜ: Android bellek sıkışınca
       # uygulamayı öldürmeden yalnız onu öldürebiliyor. Capacitor'un bu olaya
       # öntanımlı karşılığı "ilgilenmiyorum" ve bunun Android'deki anlamı
