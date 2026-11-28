@@ -196,6 +196,32 @@ const ret  = (ad, is) => bekle(ad, false, is);
     [ret, 'B kendini yönetici yapıyor', () => db(B).ref('profil/' + B + '/yonetici').set(true)],
     [ret, 'B profilini yönetici bayrağıyla kuruyor', () => db(B).ref('profil/' + B).set({ ad: 'B', yonetici: true })],
     [ret, "B, A'nın profilini değiştiriyor", () => db(B).ref('profil/' + A).update({ ad: 'x' })],
+    // Profil alanları CSS'e ve rozete giriyor: dış adresli fotoğraf (IP sızıntısı),
+    // renk alanından CSS enjeksiyonu, kendine bot rozeti verme kapalı.
+    [izin, 'A profil fotoğrafı (jpeg data adresi) ve renk koyuyor', () => db(A).ref('profil/' + A).update({ foto: 'data:image/jpeg;base64,/9j/4AAQ==', renk: '#7c9cff', durum: 'Kitap okuyor' })],
+    [ret, 'profil fotoğrafı dış adres (izleme pikseli)', () => db(A).ref('profil/' + A + '/foto').set('https://saldirgan.example/iz.png')],
+    [ret, "profil fotoğrafı CSS'ten kaçıyor", () => db(A).ref('profil/' + A + '/foto').set('data:image/png;base64,AA") url("https://x')],
+    [ret, 'renk alanına CSS enjeksiyonu', () => db(A).ref('profil/' + A + '/renk').set('red;background:url(https://x)')],
+    [ret, 'kendine bot (yapay zekâ) rozeti veriyor', () => db(B).ref('profil/' + B).set({ ad: 'B', bot: true })],
+    [ret, 'aşırı uzun ad', () => db(A).ref('profil/' + A + '/ad').set('x'.repeat(61))],
+    // okundu/<uid>: kimin kiminle yazıştığını herkes okuyabiliyordu
+    [izin, 'A kendi okundu listesini okuyor', () => db(A).ref('okundu/' + A).get()],
+    [ret, "B, A'nın okundu listesini okuyor (sosyal graf)", () => db(B).ref('okundu/' + A).get()],
+    // medya kökü: yönetici dahil kimse bütün medya kayıtlarını listeleyemez
+    [ret, 'yönetici tüm medya kayıtlarını okuyor', () => db(Y).ref('medya').get()],
+    [izin, 'kimliği bilen medya kaydını okuyor', () => db(B).ref('medya/mdAkis/bilgi').get()],
+    // akış: gönderi/yorum sahibi güncellemede başkasına devredilemez (kimliğe bürünme)
+    [izin, 'A kendi gönderisini düzenliyor', () => db(A).ref('akis/p1').update({ metin: 'düzeltildi' })],
+    [ret, "A gönderisinin sahibini B yapıyor", () => db(A).ref('akis/p1').update({ uid: B, metin: 'B adına' })],
+    [ret, "B yorumunun sahibini A yapıyor", () => db(B).ref('akisYorum/p1/y1').update({ uid: A })],
+    // birlikte izle: kaynak adresi betik şeması taşıyamaz
+    [izin, 'A izleme odasına YouTube bağlantısı koyuyor', () => db(A).ref('izle/' + SID + '/kaynak').set({ tur: 'dis', kimlik: 'https://example.com/v' })],
+    [ret, 'izleme odasına javascript: bağlantısı', () => db(A).ref('izle/' + SID + '/kaynak').set({ tur: 'dis', kimlik: 'javascript:alert(1)' })],
+    [ret, 'izleme odasına büyük harfli JavaScript: bağlantısı', () => db(A).ref('izle/' + SID + '/kaynak/kimlik').set(' JavaScript:alert(1)')],
+    // bildirim başlık/metin boyutu sınırlı
+    [ret, 'bildirim kuyruğuna dev metin', () => db(B).ref('bildirimKuyrugu').push({ hedef: A, gonderen: B, tur: 'mesaj', ts: 1, metin: 'x'.repeat(201) })],
+    [ret, 'uygulama içi bildirime dev başlık', () => db(B).ref('bildirimler/' + A).push({ tur: 'akis', kaynak: B, ts: 1, baslik: 'x'.repeat(121) })],
+    [izin, 'uygulama içi bildirim (olağan)', () => db(B).ref('bildirimler/' + A).push({ tur: 'akis', kaynak: B, ts: 1, baslik: 'B', metin: 'gönderini beğendi' })],
     [ret, "B, A'nın kullanıcı adını alıyor", () => db(B).ref('kullaniciAdlari/ali').set(B)],
     [ret, 'oturumsuz biri profilleri okuyor', () => ortam.unauthenticatedContext().database().ref('profil').get()],
 

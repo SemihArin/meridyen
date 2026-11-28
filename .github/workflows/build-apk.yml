@@ -156,6 +156,12 @@ jobs:
       - name: Panel tasarım sistemini sına
         run: python3 scripts/test_tasarim.py
 
+      # Başkasının yazdığı profil fotoğrafı/rengi, küçük resim ve izleme
+      # bağlantısı CSS'e/href'e süzülmeden girmesin (IP sızıntısı, CSS ve
+      # javascript: enjeksiyonu); okundu kaydırmada tekrar yazılmasın.
+      - name: Güvenli değer süzgeçlerini sına
+        run: python3 scripts/test_guvenli_deger.py
+
       # İşleyici süreci (WebView renderer) ÖLÜMÜ: Android bellek sıkışınca
       # uygulamayı öldürmeden yalnız onu öldürebiliyor. Capacitor'un bu olaya
       # öntanımlı karşılığı "ilgilenmiyorum" ve bunun Android'deki anlamı

@@ -6,6 +6,21 @@
         ".write": "auth.uid === $uid",
         "yonetici": {
           ".validate": "newData.val() == data.val()"
+        },
+        "bot": {
+          ".validate": "newData.val() == data.val()"
+        },
+        "ad": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        },
+        "durum": {
+          ".validate": "newData.isString() && newData.val().length <= 120"
+        },
+        "renk": {
+          ".validate": "newData.isString() && newData.val().matches(/^#[0-9a-fA-F]{6}$/)"
+        },
+        "foto": {
+          ".validate": "newData.isString() && newData.val().length <= 200000 && newData.val().matches(/^data:image\\/(jpeg|png|webp);base64,[A-Za-z0-9+\\/=]+$/)"
         }
       }
     },
@@ -41,12 +56,11 @@
     },
     "okundu": {
       "$uid": {
-        ".read": "auth != null",
+        ".read": "auth != null && auth.uid === $uid",
         ".write": "auth.uid === $uid"
       }
     },
     "medya": {
-      ".read": "root.child('profil').child(auth.uid).child('yonetici').val() === true",
       "$id": {
         ".read": "auth != null",
         ".write": "auth != null && (!data.child('bilgi/uid').exists() || data.child('bilgi/uid').val() === auth.uid || (!newData.exists() && data.child('bilgi/sid').isString() && data.child('bilgi/sid').val().contains(auth.uid)))"
@@ -63,7 +77,13 @@
         ".read": "auth.uid === $uid",
         "$id": {
           ".write": "auth != null && ((!data.exists() && newData.child('kaynak').val() === auth.uid) || (data.exists() && auth.uid === $uid && newData.child('kaynak').val() === data.child('kaynak').val() && newData.child('ts').val() === data.child('ts').val()))",
-          ".validate": "newData.hasChildren(['tur','kaynak','ts'])"
+          ".validate": "newData.hasChildren(['tur','kaynak','ts'])",
+          "baslik": {
+            ".validate": "newData.isString() && newData.val().length <= 120"
+          },
+          "metin": {
+            ".validate": "newData.isString() && newData.val().length <= 500"
+          }
         }
       }
     },
@@ -82,7 +102,12 @@
     "izle": {
       "$sid": {
         ".read": "auth != null && $sid.contains(auth.uid)",
-        ".write": "auth != null && $sid.contains(auth.uid)"
+        ".write": "auth != null && $sid.contains(auth.uid)",
+        "kaynak": {
+          "kimlik": {
+            ".validate": "newData.isString() && newData.val().length <= 2048 && !newData.val().matches(/^ *(javascript|data|vbscript|file):/i)"
+          }
+        }
       }
     },
     "oyun": {
@@ -116,7 +141,7 @@
     "akis": {
       ".read": "auth != null",
       "$id": {
-        ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid))",
+        ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid && (!newData.exists() || newData.child('uid').val() === auth.uid)))",
         "metin": {
           ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 2000)"
         }
@@ -156,7 +181,7 @@
       ".read": "auth != null",
       "$pid": {
         "$yid": {
-          ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid) || (data.exists() && !newData.exists() && root.child('akis').child($pid).child('uid').val() === auth.uid))",
+          ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid) || (data.exists() && data.child('uid').val() === auth.uid && (!newData.exists() || newData.child('uid').val() === auth.uid)) || (data.exists() && !newData.exists() && root.child('akis').child($pid).child('uid').val() === auth.uid))",
           "metin": {
             ".validate": "!newData.exists() || (newData.isString() && newData.val().length <= 1000)"
           }
@@ -216,7 +241,16 @@
       ".read": false,
       "$kayit": {
         ".write": "auth != null && !data.exists() && newData.child('gonderen').val() === auth.uid",
-        ".validate": "newData.hasChildren(['hedef','gonderen','tur','ts'])"
+        ".validate": "newData.hasChildren(['hedef','gonderen','tur','ts'])",
+        "baslik": {
+          ".validate": "newData.isString() && newData.val().length <= 120"
+        },
+        "metin": {
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "gonderenAd": {
+          ".validate": "newData.isString() && newData.val().length <= 60"
+        }
       }
     },
     "bildirimHata": {
