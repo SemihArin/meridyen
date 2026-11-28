@@ -44,6 +44,7 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import sys
 import threading
 import time
@@ -293,6 +294,11 @@ class Sunucu:
             raise HttpHatasi(411, 'Content-Length gerekli')
         if uzunluk <= 0 or uzunluk > self.ayar.parca_tavan:
             raise HttpHatasi(413, 'parça boyutu geçersiz')
+        # Boş yer yalnız yükleme başlarken ölçülüyordu: aynı anda başlayan birkaç
+        # büyük yükleme hepsi "yer var" görüp diski korunan sınırın altına
+        # indirebiliyordu. Her parçada yeniden bak.
+        if self.depo.bos_alan() - uzunluk < self.ayar.min_bos:
+            raise HttpHatasi(507, 'sunucuda yer kalmadı')
         with self.depo.kilit(id_):
             yol = self.depo.yarim_yol(id_)
             alinan = os.path.getsize(yol)
@@ -328,10 +334,16 @@ class Sunucu:
 
     def yukle_bitir(self, uid, id_):
         with self.depo.kilit(id_):
-            if self.depo.dosya(id_) and not self.depo.yarim(id_):
-                u = self.depo.dosya(id_)
-                if u.get('sahip') == uid:
-                    return 200, {'id': id_, 'boyut': u['boyut']}      # aynı istek ikinci kez geldi
+            u = self.depo.dosya(id_)
+            if u and u.get('sahip') == uid and os.path.exists(self.depo.yol(id_)):
+                # Aynı istek ikinci kez geldi, ya da önceki bitirme dosyayı yerine
+                # koyduktan sonra (yarım üstveriyi silmeden) çöktü: artığı temizle.
+                if self.depo.yarim(id_):
+                    try:
+                        os.remove(self.depo.yarim_yol(id_) + '.json')
+                    except OSError:
+                        pass
+                return 200, {'id': id_, 'boyut': u['boyut']}
             u = self._yarim_sahibi(uid, id_)
             alinan = os.path.getsize(self.depo.yarim_yol(id_))
             if alinan != u['boyut']:
@@ -439,8 +451,12 @@ def isleyici_kur(s: Sunucu):
                 n = int(self.headers.get('Content-Length', '0'))
             except ValueError:
                 n = 0
-            if n > 4096:
-                raise HttpHatasi(413, 'istek çok büyük')
+            if n < 0 or n > 4096:
+                # n < 0: rfile.read(-1) bağlantı kapanana kadar HER ŞEYİ belleğe
+                # okuyordu (oturumu olan biri sunucunun belleğini doldurabiliyordu).
+                self.close_connection = True
+                self._okundu = True
+                raise HttpHatasi(413, 'istek boyutu geçersiz')
             self._okundu = True
             try:
                 return json.loads(self.rfile.read(n) or b'{}')
@@ -473,10 +489,11 @@ def isleyici_kur(s: Sunucu):
                 except Exception:
                     self.close_connection = True
                 self._json(e.kod, dict({'hata': e.mesaj}, **e.ek))
-            except (ConnectionError, TimeoutError):
+            except (ConnectionError, TimeoutError, socket.timeout):
                 self.close_connection = True
             except Exception as e:
                 log.exception('beklenmeyen hata: %s', e)
+                self.close_connection = True      # gövde yarım okunmuş olabilir
                 try:
                     self._json(500, {'hata': 'sunucu hatası'})
                 except Exception:
@@ -595,7 +612,7 @@ def isleyici_kur(s: Sunucu):
                             break
                         self.wfile.write(p)
                         kalan -= len(p)
-                except (ConnectionError, TimeoutError):
+                except (ConnectionError, TimeoutError, socket.timeout):
                     self.close_connection = True      # izleyen videoyu kapattı: olağan
 
     return Isleyici

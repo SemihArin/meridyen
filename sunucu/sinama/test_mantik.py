@@ -184,5 +184,34 @@ class EnvDosyasi(unittest.TestCase):
         self.assertIsNone(ortam.yukle('/yok/boyle/bir/dosya', {}), 'dosya yoksa hata değil')
 
 
+
+class SunucuSaati(unittest.TestCase):
+    """Makinenin saati sıçrayınca (RTC'siz Pi açılışta saati düzeltirken)
+    sunucu saati sıçramamalı: eskiden duvar saatine fark ekleniyordu, bir
+    sonraki nabza kadar mesajlar "bayat" sayılıp gönderilmeden siliniyordu."""
+
+    def test_duvar_saati_sicramasi_sunucu_saatini_kaydirmiyor(self):
+        import time
+        import sunucu as S
+        o = S.Sunucu.__new__(S.Sunucu)
+        o.fark_ms = 0.0
+        o.capa = (SIMDI, time.monotonic() * 1000)
+        gercek = time.time
+        try:
+            time.time = lambda: gercek() + 7200      # saat 2 saat ileri atladı
+            self.assertLess(abs(S.Sunucu.sunucu_simdi(o) - SIMDI), 1000)
+            time.time = lambda: gercek() - 7200      # 2 saat geri
+            self.assertLess(abs(S.Sunucu.sunucu_simdi(o) - SIMDI), 1000)
+        finally:
+            time.time = gercek
+
+    def test_capa_yokken_fark_kullaniliyor(self):
+        import time
+        import sunucu as S
+        o = S.Sunucu.__new__(S.Sunucu)
+        o.fark_ms = 5000.0
+        o.capa = None
+        self.assertLess(abs(S.Sunucu.sunucu_simdi(o) - (time.time() * 1000 + 5000)), 1000)
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

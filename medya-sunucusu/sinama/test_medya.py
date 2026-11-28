@@ -396,6 +396,94 @@ def sinama_disk_ve_temizlik():
         s.kapat()
 
 
+def sinama_saglamlik():
+    print('\n— sağlamlık (ajan incelemesi bulguları)')
+    s = Surec()
+    try:
+        # Negatif Content-Length: rfile.read(-1) bağlantı kapanana kadar her şeyi okuyordu
+        so = socket.create_connection(('127.0.0.1', s.port), timeout=5)
+        so.sendall(('POST /yukle HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n'
+                    'Content-Type: application/json\r\nContent-Length: -1\r\n\r\n' % belirtec('ali')).encode())
+        t0 = time.time()
+        yanit = b''
+        try:
+            so.sendall(b'x' * (4 * 1048576))           # okunmaya devam etseydi bu bellek dolardı
+        except OSError:
+            pass
+        try:
+            while True:
+                p = so.recv(65536)
+                if not p:
+                    break
+                yanit += p
+        except OSError:
+            pass
+        so.close()
+        ok('Content-Length: -1 → 413 ve bağlantı kapanıyor (belleğe okunmuyor)',
+           b' 413 ' in yanit.split(b'\r\n')[0] and time.time() - t0 < 4, yanit[:120])
+        ok('sunucu hâlâ ayakta', requests.get(s.adres + '/saglik').status_code == 200)
+    finally:
+        s.kapat()
+
+    # İşlem içi: parça yazılırken disk dolarsa 507; bitirme çökmesinden kurtulma
+    gec = os.path.join(GECICI, 'islem-ici')
+    ayar = M.Ayar({'MEDYA_DEPO': gec, 'MEDYA_MIN_BOS_MB': '0', 'MERIDYEN_PROJE': PROJE})
+    sv = M.Sunucu(ayar)
+
+    class Istek:
+        def __init__(self, veri):
+            import io
+            self.headers = {'Content-Length': str(len(veri))}
+            self.rfile = io.BytesIO(veri)
+            self._okundu = False
+
+        def govdeyi_at(self, n):
+            self.rfile.read(n)
+    _, j = sv.yukle_baslat('ali', {'boyut': 6, 'mime': 'image/png'})
+    sv.ayar.min_bos = 10 ** 15
+    try:
+        sv.yukle_parca('ali', j['id'], 0, Istek(b'abc'))
+        ok('parça yazılırken disk sınırı aşılırsa 507', False, 'kabul edildi')
+    except M.HttpHatasi as e:
+        ok('parça yazılırken disk sınırı aşılırsa 507', e.kod == 507, e.kod)
+    sv.ayar.min_bos = 0
+    sv.yukle_parca('ali', j['id'], 0, Istek(b'abcdef'))
+    # Çökme penceresi: dosya yerine konmuş, yarım üstveri silinmemiş
+    u = sv.depo.yarim(j['id'])
+    hedef = sv.depo.yol(j['id'])
+    os.makedirs(os.path.dirname(hedef), exist_ok=True)
+    sv.depo._ustveri_yaz(hedef, dict(u, ts=time.time()))
+    os.replace(sv.depo.yarim_yol(j['id']), hedef)
+    try:
+        k, j2 = sv.yukle_bitir('ali', j['id'])
+        ok('bitirme ortasında çökmüş yükleme yeniden bitirilebiliyor (500 değil)',
+           k == 200 and not os.path.exists(sv.depo.yarim_yol(j['id']) + '.json'), (k, j2))
+    except Exception as e:
+        ok('bitirme ortasında çökmüş yükleme yeniden bitirilebiliyor (500 değil)', False, repr(e))
+
+    # Google anahtarlarına ulaşılamıyor: elde olanla devam
+    durum = {'hata': False, 'cagri': 0}
+
+    def getir():
+        durum['cagri'] += 1
+        if durum['hata']:
+            raise OSError('ağ yok')
+        return JWK, 3600
+    d = kimlik.Dogrulayici(PROJE, getir)
+    ok('ilk doğrulama', d.dogrula(belirtec('ali')) == 'ali')
+    durum['hata'] = True
+    d._bitis = 0                                         # önbellek süresi doldu
+    try:
+        ok('Google\'a ulaşılamıyorken elde olan anahtarla doğruluyor',
+           d.dogrula(belirtec('veli')) == 'veli')
+    except Exception as e:
+        ok('Google\'a ulaşılamıyorken elde olan anahtarla doğruluyor', False, repr(e))
+    once = durum['cagri']
+    for _ in range(5):
+        d.dogrula(belirtec('can' + str(_)))
+    ok('...ve her istekte yeniden denemiyor', durum['cagri'] == once, durum['cagri'] - once)
+
+
 def sinama_sade():
     print('\n— anahtarsız, tek başına')
     s = Surec()
@@ -425,7 +513,7 @@ def sinama_kopyalar():
 
 if __name__ == '__main__':
     try:
-        for f in (sinama_kimlik, sinama_yardimci, sinama_uctan_uca, sinama_disk_ve_temizlik, sinama_sade, sinama_kopyalar):
+        for f in (sinama_kimlik, sinama_yardimci, sinama_uctan_uca, sinama_disk_ve_temizlik, sinama_sade, sinama_saglamlik, sinama_kopyalar):
             try:
                 f()
             except Exception:

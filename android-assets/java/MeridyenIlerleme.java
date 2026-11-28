@@ -664,8 +664,20 @@ public class MeridyenIlerleme extends Plugin {
         boolean muaf = pilMuafMi();
         try {
             if (!muaf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-                i.setData(Uri.parse("package:" + getContext().getPackageName()));
+                /* Doğrudan "izin ver" penceresi REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+                   izni ister; manifestte yok (Play'de kısıtlı), pencere hiçbir
+                   şey göstermeden kapanıyordu. İzin yoksa pil ayarları listesini
+                   aç: kullanıcı Meridyen'i orada "kısıtlama yok" yapabiliyor. */
+                boolean izinVar = getContext().checkSelfPermission(
+                        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS")
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                Intent i;
+                if (izinVar) {
+                    i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    i.setData(Uri.parse("package:" + getContext().getPackageName()));
+                } else {
+                    i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                }
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 getContext().startActivity(i);
             }

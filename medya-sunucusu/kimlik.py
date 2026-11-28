@@ -71,7 +71,17 @@ class Dogrulayici:
             # isteğinde sunucuya Google'a istek attırmasın.
             if simdi > self._bitis or (kid not in self._anahtarlar and simdi - self._son_cekim > YENIDEN_CEKME_SN):
                 self._son_cekim = simdi
-                veri, omur = self._getir()
+                try:
+                    veri, omur = self._getir()
+                except Exception:
+                    # Google'a o an ulaşılamıyor (DNS/modem): elde anahtar varsa
+                    # onlarla devam et, birkaç dakika sonra yeniden dene. Eskiden
+                    # süre ilerlemediği için HER istek kilit altında 30 sn'lik bir
+                    # çekim deniyor, saatlik belirtecini yenileyen herkes 503 alıyordu.
+                    if not self._anahtarlar:
+                        raise
+                    self._bitis = simdi + 300
+                    return self._anahtarlar.get(kid)
                 self._anahtarlar = {k['kid']: (int.from_bytes(_b64(k['n']), 'big'), int.from_bytes(_b64(k['e']), 'big'))
                                     for k in veri.get('keys', []) if k.get('kty') == 'RSA' and k.get('kid')}
                 self._bitis = simdi + max(60, min(omur, 6 * 3600))

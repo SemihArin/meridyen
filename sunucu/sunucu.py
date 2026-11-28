@@ -271,6 +271,12 @@ class Sunucu:
         self.hiz = B.HizSiniri()
         self.basladi = int(time.time() * 1000)
         self.fark_ms = 0.0              # sunucu saati − bu makinenin saati
+        # Sunucu saati monotonik saate çapalanıyor: (sunucu ms, monotonic ms).
+        # Duvar saatine fark eklemek, makinenin saati sıçrayınca (RTC'siz Pi
+        # açılışta saati düzeltirken) bir sonraki nabza kadar sunucu saatini
+        # sıçrama kadar kaydırıyor, o arada gelen mesajlar "bayat" sayılıp
+        # gönderilmeden siliniyordu.
+        self.capa = None
         self.son_nabiz = None           # yazdığımız son nabzın sunucu zamanı
         self.cakisma = None             # başka bir sunucu çalışıyor mu (açıklama)
         self.basari_goruldu = False     # bu süreçte en az bir gönderim başarılı oldu mu
@@ -288,6 +294,9 @@ class Sunucu:
     # ---- yardımcılar ----
 
     def sunucu_simdi(self):
+        if self.capa is not None:
+            sunucu_ms, mono_ms = self.capa
+            return sunucu_ms + (time.monotonic() * 1000 - mono_ms)
         return time.time() * 1000 + self.fark_ms
 
     def _sinirli_gunluk(self, anahtar, mesaj, *args, aralik=60.0, seviye=logging.WARNING):
@@ -334,6 +343,7 @@ class Sunucu:
         elif isinstance(onceki, dict) and onceki.get('kimlik') == self.kimlik:
             self.cakisma = None
         t0 = time.time() * 1000
+        m0 = time.monotonic() * 1000
         with self.kilit:
             sayac = dict(self.sayac)
         self.db.yaz(NABIZ_YOLU, {
@@ -351,8 +361,10 @@ class Sunucu:
         })
         deger = self.db.oku(NABIZ_YOLU + '/nabiz')
         t1 = time.time() * 1000
+        m1 = time.monotonic() * 1000
         if isinstance(deger, (int, float)):
             self.fark_ms = deger - (t0 + t1) / 2
+            self.capa = (deger, (m0 + m1) / 2)
             self.son_nabiz = deger
 
     def _nabiz_dongusu(self):

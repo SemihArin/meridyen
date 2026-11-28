@@ -8,7 +8,8 @@
   },
   "android": {
     "backgroundColor": "#e7e4dd",
-    "allowMixedContent": false
+    "allowMixedContent": false,
+    "webContentsDebuggingEnabled": false
   },
   "plugins": {
     "LocalNotifications": {

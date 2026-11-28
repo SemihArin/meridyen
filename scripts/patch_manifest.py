@@ -248,9 +248,27 @@ if NOBET_SERVIS not in manifest:
 else:
     print("nöbet servisi zaten tanımlı.")
 
+# Google yedeği kapalı: WebView'ın localStorage/IndexedDB'si (Firebase oturum
+# jetonu), uygulama kilidi ve bildirim deposundaki mesaj metinleri buluta ve
+# geri yüklenen başka bir cihaza taşınıyordu. Android 12+ için ayrıca
+# dataExtractionRules gerekmiyor: allowBackup=false bulut yedeğini kapatıyor.
+with io.open(MANIFEST_PATH, encoding="utf-8") as f:
+    manifest = f.read()
+if 'android:allowBackup="true"' in manifest:
+    manifest = manifest.replace('android:allowBackup="true"', 'android:allowBackup="false"', 1)
+    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
+        f.write(manifest)
+    print("Google yedeği kapatıldı (allowBackup=false).")
+elif 'android:allowBackup' not in manifest:
+    manifest = re.sub(r"<application\b", '<application android:allowBackup="false"', manifest, count=1)
+    with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
+        f.write(manifest)
+    print("Google yedeği kapatıldı (allowBackup=false eklendi).")
+
 with io.open(MANIFEST_PATH, encoding="utf-8") as f:
     son = f.read()
 for beklenen, aciklama in (
+    ('android:allowBackup="false"', "Google yedeği kapalı"),
     (NOBET_SERVIS, "arka plan nöbeti servisi"),
     ('android:foregroundServiceType="specialUse"', "ön plan servisi türü"),
     ("FOREGROUND_SERVICE_SPECIAL_USE", "ön plan servisi izni"),
