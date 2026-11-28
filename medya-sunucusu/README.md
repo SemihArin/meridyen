@@ -14,7 +14,31 @@ Firebase'in kısıtlarını ortadan kaldırıyor:
 Mesajlar, profiller ve diğer her şey yine Firebase'de; değişen yalnız medyanın
 durduğu yer.
 
-## Kurulum (bir kez)
+## Barındırma platformunda (zip yükleyerek)
+
+Zip'i yükle; platform `requirements.txt`'i görüp bağımlılığı kendisi kuruyor.
+Uygulama ayarlarında:
+
+| Ayar               | Değer                                   |
+|--------------------|-----------------------------------------|
+| Başlatma komutu    | `python3 medya_sunucusu.py`             |
+| `MEDYA_DEPO`       | platformun **kalıcı disk** klasörü (örn. `/data/medya`) |
+
+`Procfile` da var (`web: python3 medya_sunucusu.py`); platform onu okuyorsa
+başlatma komutunu boş bırakabilirsin.
+
+- **Port:** platformun verdiği `PORT` ortam değişkeni kendiliğinden okunuyor.
+- **Kalıcı disk ŞART:** `MEDYA_DEPO` verilmezse dosyalar uygulama klasörünün
+  içindeki `depo/`'ya yazılıyor. Platform her yüklemede arşivi yeniden açıyorsa
+  o klasör siliniyor ve **bütün medyalar gider**.
+- **Boş yer:** sunucu diskte en az 1 GB boş yer bırakıyor (`MEDYA_MIN_BOS_MB`);
+  disk küçükse bu değeri düşür, yoksa her yükleme "sunucuda yer kalmadı" alır.
+- Sonra kalıcı linki uygulamada **Ayarlar → Yönetim → Kovan → Medya sunucusu**'na yaz.
+
+`kur.sh` ve `calistir.sh` platformda GEREKMİYOR; onlar kendi cihazına
+(Linux/Termux) kurulum için.
+
+## Kendi cihazına kurulum (Linux / Termux)
 
 1. Klasörü kovana kopyala (zip'i aç), içinde:
 

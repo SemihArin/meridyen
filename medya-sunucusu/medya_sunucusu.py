@@ -608,7 +608,14 @@ def main():
     if okunan:
         log.info('ayarlar okundu: %s', okunan)
     ayar = Ayar()
-    s = Sunucu(ayar)
+    try:
+        s = Sunucu(ayar)
+    except OSError as e:
+        log.error('depo klasörü açılamadı: %s (%s). MEDYA_DEPO ortam değişkenini '
+                  'yazılabilir, KALICI bir klasöre ayarla.', ayar.depo, e)
+        sys.exit(2)
+    log.info('PORT=%d, depo=%s — barındırma platformunda bu klasör yeniden yüklemede '
+             'siliniyorsa MEDYA_DEPO\'yu kalıcı bir diske ayarla', ayar.port, ayar.depo)
     http = ThreadingHTTPServer((ayar.adres, ayar.port), isleyici_kur(s))
     http.daemon_threads = True
 
