@@ -151,6 +151,11 @@ jobs:
       - name: Akış mantığını sına
         run: python3 scripts/test_akis.py
 
+      # Panel tek yazı ailesi ve ölçekli yazı/köşe tokenlarıyla çiziliyor;
+      # ham değer yeniden girerse (dağınıklık geri dönmesin) derleme kırılır.
+      - name: Panel tasarım sistemini sına
+        run: python3 scripts/test_tasarim.py
+
       # İşleyici süreci (WebView renderer) ÖLÜMÜ: Android bellek sıkışınca
       # uygulamayı öldürmeden yalnız onu öldürebiliyor. Capacitor'un bu olaya
       # öntanımlı karşılığı "ilgilenmiyorum" ve bunun Android'deki anlamı
