@@ -28,8 +28,12 @@ rastgele bir değer, tahmin edilemez ve adres yalnız mesajın içinde (kurallar
 korduğu yerde) duruyor. Böylece <img> ve <video> doğrudan, başlık eklemeden
 ve Range ile çalışıyor.
 
-Bağımlılık: yalnız requests (adresi veritabanına yazmak ve Google'ın açık
-anahtarlarını çekmek için). Hiçbir şey derlenmiyor.
+ADRES: sunucunun internetten ulaşılan HTTPS adresi (kalıcı link) uygulamanın
+YÖNETİM panelinden giriliyor (sistem/medyaSunucusu). Sunucunun kendisi
+veritabanına hiçbir şey yazmıyor: servis hesabı anahtarı GEREKMİYOR.
+
+Bağımlılık: yalnız requests (Google'ın açık anahtarlarını çekmek için).
+Hiçbir şey derlenmiyor.
 """
 from __future__ import annotations
 
@@ -49,8 +53,7 @@ from urllib.parse import parse_qs, urlparse
 import kimlik
 import ortam as env_dosyasi
 
-SURUM = '1.0'
-VARSAYILAN_DB = 'https://meridyen-830fb-default-rtdb.europe-west1.firebasedatabase.app'
+SURUM = '1.1'
 VARSAYILAN_PROJE = 'meridyen-830fb'
 KIMLIK_DESENI = re.compile(r'^[A-Za-z0-9_-]{16,64}$')
 OKUMA_PARCASI = 64 * 1024
@@ -74,20 +77,6 @@ class Ayar:
         self.proje = o.get('MERIDYEN_PROJE', VARSAYILAN_PROJE)
         self.jwk_adresi = o.get('MEDYA_JWK_ADRESI') or kimlik.JWK_ADRESI   # sınama
         self.izinli = o.get('MEDYA_IZINLI_KAYNAK', '*')
-        # Uygulamanın ulaşacağı dış adres (HTTPS). Tünel kullanılıyorsa onun
-        # betiği adresi bu dosyaya yazıyor; sunucu değişince veritabanına bildiriyor.
-        self.genel_adres = (o.get('MEDYA_GENEL_ADRES') or '').rstrip('/')
-        self.genel_adres_dosyasi = o.get('MEDYA_GENEL_ADRES_DOSYASI') or os.path.join(burasi, '.genel-adres')
-        self.db = o.get('MERIDYEN_DB', VARSAYILAN_DB).rstrip('/')
-        self.emulator = o.get('FIREBASE_DATABASE_EMULATOR_HOST')
-        self.ns = o.get('MERIDYEN_DB_NS') or (urlparse(self.db).hostname or '').split('.')[0]
-        self.servis_hesabi = None
-        yol = o.get('MERIDYEN_SERVIS_HESABI_DOSYASI') or o.get('GOOGLE_APPLICATION_CREDENTIALS')
-        if o.get('MERIDYEN_SERVIS_HESABI'):
-            self.servis_hesabi = json.loads(o['MERIDYEN_SERVIS_HESABI'])
-        elif yol:
-            with open(yol, encoding='utf-8') as f:
-                self.servis_hesabi = json.load(f)
 
 
 # ================= DEPO =================
@@ -248,6 +237,8 @@ class Sunucu:
         self.dogrulayici = kimlik.Dogrulayici(ayar.proje, getir)
         self.dur = threading.Event()
         self.basladi = time.time()
+        self._sayim = (0.0, (0, 0))          # (zaman, (dosya, bayt)): /saglik her çağrıda diski taramasın
+        self._sayim_kilit = threading.Lock()
 
     # ---- kimlik ----
     def kullanici(self, istek) -> str:
@@ -346,6 +337,7 @@ class Sunucu:
             if alinan != u['boyut']:
                 raise HttpHatasi(409, 'dosya eksik', alinan=alinan)
             self.depo.bitir(id_, u)
+        self.sayimi_eskit()
         log.info('yüklendi: %s %s %.1f MB (%s)', id_, u['mime'], u['boyut'] / 1048576, uid[:8])
         return 200, {'id': id_, 'boyut': u['boyut']}
 
@@ -364,6 +356,7 @@ class Sunucu:
             raise HttpHatasi(403, 'bu dosyayı silemezsin')
         with self.depo.kilit(id_):
             self.depo.sil(id_)
+        self.sayimi_eskit()
         log.info('silindi: %s (%s)', id_, uid[:8])
         return 200, {'silindi': True}
 
@@ -384,59 +377,23 @@ class Sunucu:
             except Exception as e:
                 log.warning('temizlik: %s', e)
 
+    def sayim(self):
+        """Dosya sayısı ve toplam boyut; en çok dakikada bir diski tarıyor."""
+        with self._sayim_kilit:
+            if time.time() - self._sayim[0] > 60:
+                self._sayim = (time.time(), self.depo.sayim())
+            return self._sayim[1]
+
+    def sayimi_eskit(self):
+        with self._sayim_kilit:
+            self._sayim = (0.0, self._sayim[1])
+
     def saglik(self):
-        dosya, toplam = self.depo.sayim()
+        dosya, toplam = self.sayim()
         return {'durum': 'çalışıyor', 'surum': SURUM, 'calismaSuresiSn': int(time.time() - self.basladi),
                 'dosya': dosya, 'toplamMb': round(toplam / 1048576, 1),
                 'bosAlanMb': int(self.depo.bos_alan() / 1048576),
-                'enBuyukMb': self.ayar.en_buyuk // 1048576, 'genelAdres': self.genel_adres()}
-
-    # ---- dış adres ----
-    def genel_adres(self):
-        if self.ayar.genel_adres:
-            return self.ayar.genel_adres
-        try:
-            with open(self.ayar.genel_adres_dosyasi, encoding='utf-8') as f:
-                return f.read().strip().rstrip('/') or None
-        except OSError:
-            return None
-
-    def _yayin_dongusu(self):
-        """Dış adresi veritabanına (sistem/medyaSunucusu) yazar; uygulama
-        medyayı oradan bulduğu adrese yüklüyor ve oradan okuyor. Adres değişirse
-        (tünel yeniden başladı) en geç 15 sn içinde, değişmese de 5 dk'da bir
-        (canlılık) yazılıyor."""
-        if not self.ayar.servis_hesabi and not self.ayar.emulator:
-            log.info('servis hesabı yok: dış adres veritabanına yazılmayacak '
-                     '(uygulamada adres elle ayarlanmalı)')
-            return
-        import requests
-        import erisim
-        hesap = erisim.ServisHesabi(self.ayar.servis_hesabi, [
-            'https://www.googleapis.com/auth/firebase.database',
-            'https://www.googleapis.com/auth/userinfo.email']) if self.ayar.servis_hesabi else None
-        if self.ayar.emulator:
-            url = 'http://%s/sistem/medyaSunucusu.json' % self.ayar.emulator
-            params = {'ns': self.ayar.ns}
-        else:
-            url, params = self.ayar.db + '/sistem/medyaSunucusu.json', {}
-        son_adres, son_yazim = None, 0.0
-        while not self.dur.is_set():
-            adres = self.genel_adres()
-            if adres and (adres != son_adres or time.time() - son_yazim > 300):
-                try:
-                    b = {'Authorization': 'Bearer ' + (hesap.belirtec() if hesap else 'owner')}
-                    y = requests.put(url, params=params, headers=b, timeout=(10, 20), json={
-                        'url': adres, 'ts': {'.sv': 'timestamp'}, 'surum': SURUM,
-                        'enBuyukMb': self.ayar.en_buyuk // 1048576,
-                        'bosAlanMb': int(self.depo.bos_alan() / 1048576)})
-                    y.raise_for_status()
-                    if adres != son_adres:
-                        log.info('dış adres veritabanına yazıldı: %s', adres)
-                    son_adres, son_yazim = adres, time.time()
-                except Exception as e:
-                    log.warning('dış adres yazılamadı: %s', e)
-            self.dur.wait(15)
+                'enBuyukMb': self.ayar.en_buyuk // 1048576}
 
 
 def isleyici_kur(s: Sunucu):
@@ -663,7 +620,6 @@ def main():
     signal.signal(signal.SIGINT, durdur)
 
     threading.Thread(target=s._bakim_dongusu, name='bakim', daemon=True).start()
-    threading.Thread(target=s._yayin_dongusu, name='yayin', daemon=True).start()
     try:
         s.yarimlari_temizle()
     except Exception as e:

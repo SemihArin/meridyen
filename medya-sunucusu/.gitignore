@@ -1,15 +1,8 @@
-# Servis hesabı anahtarı ASLA depoya girmemeli: projenin tamamına yetki verir.
-servis-hesabi.json
-*.json.yeni
 .env
+*.json.yeni
 # Kullanıcıların dosyaları, kurulum çıktıları, çalışma durumu
 /depo/
 /venv/
-/bin/
-.genel-adres
-.genel-adres.yeni
 .calistir.pid
-.tunel.pid
 *.log
 *.log.1
-tunel.log.gecmis

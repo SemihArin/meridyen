@@ -75,7 +75,7 @@
     "rules": {
       "hikaye":         {".read": "auth != null", "$uid": {".write": "auth != null && auth.uid === $uid", ".indexOn": ["ts"], "$id": {".validate": "newData.hasChildren(['tip','ts','bitis'])", "tip": {".validate": "newData.isString() && (newData.val() === 'gorsel' || newData.val() === 'video')"}, "medyaId": {".validate": "newData.isString() && newData.val().length <= 64"}, "kucukVar": {".validate": "newData.isNumber()"}, "ad": {".validate": "newData.isString() && newData.val().length <= 60"}, "metin": {".validate": "newData.isString() && newData.val().length <= 200"}, "metinY": {".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1"}, "metinRenk": {".validate": "newData.isString() && newData.val().length <= 12"}, "metinBoyut": {".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 3"}, "sure": {".validate": "newData.isNumber()"}, "en": {".validate": "newData.isNumber()"}, "boy": {".validate": "newData.isNumber()"}, "ts": {".validate": "newData.isNumber()"}, "bitis": {".validate": "newData.isNumber() && newData.val() <= now + 90000000"}, "$baska": {".validate": false}}}},
       "hikayeIzlendi":  {"$sahip": {".read": "auth != null && auth.uid === $sahip", "$id": {"$izleyen": {".write": "auth != null && auth.uid === $izleyen && !data.exists()", ".validate": "newData.isNumber()"}, ".write": "auth != null && auth.uid === $sahip && !newData.exists()"}}},
-      "sistem":         {".read": true, "bakim": {".write": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true", ".validate": "newData.hasChild('acik')", "acik": {".validate": "newData.isBoolean()"}, "mesaj": {".validate": "newData.isString() && newData.val().length <= 160"}, "baslangic": {".validate": "newData.isNumber()"}, "kapatan": {".validate": "newData.isString() && newData.val().length <= 64"}, "$baska": {".validate": false}}},
+      "sistem":         {".read": true, "bakim": {".write": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true", ".validate": "newData.hasChild('acik')", "acik": {".validate": "newData.isBoolean()"}, "mesaj": {".validate": "newData.isString() && newData.val().length <= 160"}, "baslangic": {".validate": "newData.isNumber()"}, "kapatan": {".validate": "newData.isString() && newData.val().length <= 64"}, "$baska": {".validate": false}}, "medyaSunucusu": {".write": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true", ".validate": "newData.hasChildren(['url', 'ayarlayan', 'ts'])", "url": {".validate": "newData.isString() && newData.val().length <= 300 && newData.val().matches(/^https:\\/\\/[A-Za-z0-9.-]+(:[0-9]+)?(\\/[A-Za-z0-9._~\\/-]*)?$/)"}, "ayarlayan": {".validate": "newData.isString() && newData.val() === auth.uid"}, "ts": {".validate": "newData.isNumber() && newData.val() <= now + 60000"}, "$baska": {".validate": false}}},
       "bakimGunlugu":   {".read": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true", ".write": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true", "$ziyaretci": {"$deneme": {".write": "!data.exists() && newData.exists() && root.child('sistem').child('bakim').child('acik').val() === true", ".validate": "newData.hasChild('ts') && newData.child('ts').val() <= now + 60000 && newData.child('ts').val() > now - 300000", "ts": {".validate": "newData.isNumber()"}, "uid": {".validate": "newData.isString() && newData.val().length <= 64 && (auth == null || newData.val() === auth.uid)"}, "ad": {".validate": "newData.isString() && newData.val().length <= 60"}, "cihaz": {".validate": "newData.isString() && newData.val().length <= 200"}, "$baska": {".validate": false}}}},
       "cihazKomut":     {"$uid": {".read": "(auth != null && auth.uid === $uid) || (auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true)", "$komut": {".write": "(auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true) || (auth != null && auth.uid === $uid && !newData.exists())", ".validate": "newData.hasChildren(['tur','ts'])", "tur": {".validate": "newData.isString() && newData.val() === 'yenile'"}, "ts": {".validate": "newData.isNumber()"}, "kimden": {".validate": "newData.isString() && newData.val().length <= 64"}, "$baska": {".validate": false}}}},
       "profil":          { ".read": "auth != null", "$uid": { ".write": "auth.uid === $uid",
@@ -931,6 +931,7 @@ body.klavye-var .perde{align-items:flex-start;padding-top:12px;padding-bottom:12
 .ayar-girdi{display:block;width:100%;margin-top:7px;padding:7px 10px;border-radius:10px;
   border:1px solid rgba(255,255,255,.1);background:var(--gece-3);color:var(--kar);
   font:inherit;font-size:.84rem}
+.yn-kisi-ara{margin:0 0 10px}
 .ayar-girdi:focus{outline:none;border-color:var(--vurgu);box-shadow:0 0 0 3px rgba(124,156,255,.14)}
 .ayar-secim option{background:#2b3140;color:var(--kar)}
 .anahtar{position:relative;width:44px;height:26px;border-radius:100px;background:#3a4050;flex:none;transition:background .22s}
@@ -5479,8 +5480,30 @@ html.tam-ekran .sohbet-ust{padding-top:max(10px,env(safe-area-inset-top))}
         <div class="ayar-govde" id="yonetimGovde">
           <div class="yn-kutular" id="ynKutular"></div>
 
+          <!-- Kovan: 7/24 açık cihazımız. Medya sunucusunun kalıcı linki
+               buradan giriliyor (cihazda anahtar dosyası gerekmiyor);
+               iki sunucunun da canlı durumu burada. -->
+          <div class="ayar-bolum" id="ynKovanBolum">
+            <h4>Kovan</h4>
+            <div class="ayar-satir uzun">
+              <span class="ay-ikon mavi"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></span>
+              <div class="ayar-bilgi"><b>Medya sunucusu</b><small id="ynMedyaSunucuDurum">—</small>
+                <input class="ayar-girdi" id="ynMedyaSunucuAdres" type="url" inputmode="url" autocomplete="off"
+                       autocapitalize="off" spellcheck="false" maxlength="300" placeholder="https://medya.ornek.com"
+                       aria-label="Medya sunucusunun kalıcı linki">
+              </div>
+              <button class="ayar-dugme" id="ynMedyaSunucuKaydet">Kaydet</button>
+            </div>
+            <div class="ayar-satir uzun">
+              <span class="ay-ikon turuncu"><svg viewBox="0 0 24 24"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg></span>
+              <div class="ayar-bilgi"><b>Bildirim sunucusu</b><small id="ynBildirimSunucuDurum">—</small></div>
+            </div>
+          </div>
+
           <div class="ayar-bolum">
             <h4>Kullanıcılar <span class="km-sayi" id="ynKisiSayi"></span></h4>
+            <input class="ayar-girdi yn-kisi-ara" id="ynKisiAra" type="search" autocomplete="off" spellcheck="false"
+                   placeholder="Ada ya da kullanıcı adına göre ara" aria-label="Kullanıcılarda ara">
             <div class="yn-liste" id="ynKullanicilar"></div>
           </div>
 
@@ -16321,6 +16344,94 @@ async function ynMedyaSayisi(){
   } catch (e) { return null; }
 }
 
+/* ---- kovan: medya sunucusunun linki, iki sunucunun durumu ---- */
+function boyutMetni(mb){
+  mb = Number(mb) || 0;
+  return mb >= 1024 ? (mb / 1024).toFixed(1).replace('.', ',') + ' GB' : Math.round(mb) + ' MB';
+}
+/* Yazılanı adrese çevir: baştaki/sondaki boşluk, sondaki /, eksik https:// */
+function medyaAdresiDuzelt(metin){
+  let a = String(metin || '').trim();
+  if (!a) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(a)) a = 'https://' + a;
+  return a.replace(/\/+$/, '');
+}
+let ynKovanSon = null;             // son yoklamanın sonucu (kutular için)
+async function ynKovanCiz(zorla){
+  const g = $('#ynMedyaSunucuAdres'), d = $('#ynMedyaSunucuDurum');
+  if (!d) return null;
+  const adres = await medyaSunucuAdresi(3000);
+  if (g && document.activeElement !== g) g.value = adres || '';
+  const m = medyaSunucusu || {};
+  const kim = m.ayarlayan ? ((profilKesi[m.ayarlayan] || {}).ad || '') : '';
+  const ne = m.ts ? ' · ' + (kim ? kim + ' ayarladı, ' : 'ayarlandı: ') + kisaZaman(m.ts) : '';
+  ynKovanSon = null;
+  if (!adres) {
+    d.textContent = 'Ayarlı değil — yeni fotoğraf ve videolar Firebase\'e gidiyor.';
+  } else {
+    d.textContent = 'Sınanıyor…';
+    const s = await medyaSunucusuYokla(adres, zorla);
+    ynKovanSon = s;
+    d.textContent = s
+      ? '✓ Çalışıyor · ' + s.dosya + ' dosya, ' + boyutMetni(s.toplamMb) + ' · boş yer ' + boyutMetni(s.bosAlanMb) +
+        ' · sürüm ' + (s.surum || '?') + ne
+      : '✗ Ulaşılamıyor — yeni medya Firebase\'e gidiyor, sunucudakiler şu an açılmaz' + ne;
+  }
+  const b = $('#ynBildirimSunucuDurum');
+  if (b) {
+    const n = await sunucuNabziOku();
+    b.textContent = n === undefined ? 'okunamadı' : sunucuNabziDurumu(n, sunucuSaati()).metin;
+  }
+  return ynKovanSon;
+}
+
+async function medyaSunucusuKaydet(){
+  if (!yoneticiMiyim()) return bildir('Bu bölüm yalnız yöneticiye açık.');
+  const btn = $('#ynMedyaSunucuKaydet'), girdi = $('#ynMedyaSunucuAdres');
+  const adres = medyaAdresiDuzelt(girdi.value);
+  const eski = await medyaSunucuAdresi(0);
+  const ref = db.ref('sistem/medyaSunucusu');
+  const bitir = () => { btn.disabled = false; btn.textContent = 'Kaydet'; ynKovanCiz(true); };
+  if (!adres) {
+    if (!eski) return bildir('Önce bir link yaz.');
+    if (!confirm('Medya sunucusu kaldırılsın mı?\n\nYeni fotoğraf ve videolar Firebase\'e gider; sunucudaki medyalar açılmaz.')) return;
+    return ref.remove().then(() => bildir('Medya sunucusu kaldırıldı.'))
+      .catch(() => bildir('Yazılamadı — veritabanı kurallarını yayımladın mı?')).finally(bitir);
+  }
+  if (/^http:\/\//i.test(adres)) return bildir('Link https:// ile başlamalı — uygulama http adrese bağlanamıyor.');
+  if (!MEDYA_ADRES_DESENI.test(adres)) return bildir('Bu bir link gibi görünmüyor: ' + adres);
+  girdi.value = adres;
+  btn.disabled = true; btn.textContent = 'Sınanıyor…';
+  const s = await medyaSunucusuYokla(adres, true);
+  if (!s && !confirm(adres + ' şu an yanıt vermiyor.\n\nYine de kaydedilsin mi? Yanıt verene kadar yeni medya Firebase\'e gider.')) return bitir();
+  if (eski && eski !== adres && !confirm('Link değişiyor.\n\nEski: ' + eski + '\nYeni: ' + adres +
+      '\n\nAynı cihazın yeni linkiyse sorun yok, eski medyalar yeni linkten açılır. BAŞKA bir cihazsa eski cihazdaki medyalar açılmaz. Devam edilsin mi?')) return bitir();
+  btn.textContent = 'Kaydediliyor…';
+  ref.set({ url: adres, ayarlayan: ben.uid, ts: firebase.database.ServerValue.TIMESTAMP })
+    .then(() => bildir(s ? 'Medya sunucusu kaydedildi; yeni medya oraya gidiyor.' : 'Kaydedildi (sunucu şu an yanıt vermiyor).'))
+    .catch(() => bildir('Yazılamadı — veritabanı kurallarını yayımladın mı?'))
+    .finally(bitir);
+}
+$('#ynMedyaSunucuKaydet').addEventListener('click', medyaSunucusuKaydet);
+$('#ynMedyaSunucuAdres').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); medyaSunucusuKaydet(); } });
+
+/* Kullanıcı listesinde ara: ad ve kullanıcı adında, Türkçe harflere duyarlı. */
+function ynKisiSuz(){
+  const q = ($('#ynKisiAra').value || '').trim().toLocaleLowerCase('tr');
+  let gorunen = 0;
+  document.querySelectorAll('#ynKullanicilar .yn-satir-sar').forEach(x => {
+    const gor = !q || (x.dataset.ara || '').includes(q);
+    x.classList.toggle('gizli', !gor);
+    if (gor) gorunen++;
+  });
+  let bos = $('#ynKisiBos');
+  if (!gorunen && q) {
+    if (!bos) { bos = document.createElement('div'); bos.id = 'ynKisiBos'; bos.className = 'km-bos'; $('#ynKullanicilar').appendChild(bos); }
+    bos.textContent = '"' + q + '" ile eşleşen kullanıcı yok.';
+  } else if (bos) bos.remove();
+}
+$('#ynKisiAra').addEventListener('input', ynKisiSuz);
+
 let ynYukleniyor = false;
 /* ================= YAPAY ZEKÂ HAFIZASI =================
    Sunucudaki yapay zekâ (Gemini) gördüklerinden not çıkarıp
@@ -16519,7 +16630,8 @@ async function yonetimYenile(){
 
   const [profiller, varlik, akisV, begeni, yorum, medyaAdet, hafiza, benlik, kisiModel, gunluk] = await Promise.all([
     oku('profil'), oku('varlik'), oku('akis'), oku('akisBegeni'), oku('akisYorum'), ynMedyaSayisi(),
-    oku('yapay/hafiza'), oku('yapay/benlik'), oku('yapay/kisi'), oku('bakimGunlugu')
+    oku('yapay/hafiza'), oku('yapay/benlik'), oku('yapay/kisi'), oku('bakimGunlugu'),
+    ynKovanCiz(true).catch(() => null)
   ]);
   ynHafizaCiz(hafiza, profiller || {});
   ynGunlukCiz(gunluk, profiller || {});
@@ -16582,6 +16694,7 @@ async function yonetimYenile(){
            duran bir sarmalayıcı kullanıyoruz. */
         const sar = document.createElement('div');
         sar.className = 'yn-satir-sar';
+        sar.dataset.ara = ((p.ad || '') + ' ' + (p.kullanici || '') + ' @' + (p.kullanici || '')).toLocaleLowerCase('tr');
         const yen = document.createElement('button');
         yen.className = 'yn-yenile-btn';
         yen.type = 'button';
@@ -16599,6 +16712,7 @@ async function yonetimYenile(){
         liste.appendChild(sar);
       });
   }
+  ynKisiSuz();     // yenilemeden önce yazılmış bir arama varsa uygulansın
 
   /* ---- sistem ---- */
   const kopuk = $('#baglantiUyari').classList.contains('gor');
@@ -22753,17 +22867,21 @@ async function rtdbParcaliYaz(medyaId, fm, mime, ilerleme, iptalRef, ekBilgi){
    açık olan kendi cihazımızda bir medya sunucusu var (medya-sunucusu/ zip'i).
    Yeni fotoğraf, video, ses ve dosyalar ORAYA yükleniyor.
 
-   ADRES: sunucu kendi HTTPS adresini sistem/medyaSunucusu = {url, ts}'ye
-   yazıyor (Cloudflare tüneli her açılışta yeni adres alıyor). Mesajın medya
-   kaydında adres DEĞİL yalnız dosya kimliği duruyor:
+   ADRES: sunucunun kalıcı HTTPS linki YÖNETİM panelinden giriliyor
+   (sistem/medyaSunucusu = {url, ayarlayan, ts}; kural yalnız yöneticiye
+   yazdırıyor). Sunucu veritabanına hiçbir şey yazmıyor, servis hesabı
+   anahtarı gerekmiyor. Mesajın medya kaydında adres DEĞİL yalnız dosya
+   kimliği duruyor:
      medya/<id>/bilgi = { depo:'storage', sunucu:true, dosya:<kimlik>, mime, boyut, ... }
-   Adres okurken kuruluyor; tünel adresi değişse de eski medya açılıyor.
+   Adres okurken kuruluyor; link değişse de eski medya yeni linkten açılıyor.
 
-   YEDEK: sunucu kapalıysa (adres yok, 12 dk'dır nabız yok, ulaşılamıyor ya
-   da yükleme yarıda koptu) medya eskisi gibi RTDB'ye yazılıyor — gönderen
-   hiçbir şey fark etmiyor. Eski (RTDB'deki) medyaların hepsi okunmaya devam
-   ediyor. */
-const MEDYA_SUNUCU_TAZE_MS = 12 * 60 * 1000;   // sunucu 5 dk'da bir nabız yazıyor
+   AÇIK MI: yüklemeden önce sunucunun /saglik ucu yoklanıyor (sonuç başarıda
+   1 dk, başarısızlıkta 20 sn akılda tutuluyor; her yüklemede ayrı istek yok).
+
+   YEDEK: sunucu ayarlı değilse, ulaşılamıyorsa ya da yükleme yarıda koptuysa
+   medya eskisi gibi RTDB'ye yazılıyor — gönderen hiçbir şey fark etmiyor. Eski
+   (RTDB'deki) medyaların hepsi okunmaya devam ediyor. */
+const MEDYA_ADRES_DESENI = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]+)?(\/[A-Za-z0-9._~\/-]*)?$/;   // kuraldakinin aynısı
 const MEDYA_SUNUCU_AKIS_ESIGI = 25 * 1024 * 1024;  // bundan büyük video tam inmeden (Range ile) oynar
 let medyaSunucusu = null;           // sistem/medyaSunucusu'nun son hâli
 let medyaSunucusuIlk = null;        // ilk değer gelince çözülen söz
@@ -22784,13 +22902,46 @@ async function medyaSunucuAdresi(bekleMs){
   const ilk = medyaSunucusuDinle();
   if (ilk) await Promise.race([ilk, new Promise((r) => setTimeout(r, bekleMs == null ? 4000 : bekleMs))]);
   const m = medyaSunucusu;
-  if (!m || typeof m.url !== 'string' || !/^https:\/\/[^\s/]+/.test(m.url)) return null;
-  return m.url.replace(/\/+$/, '');
+  if (!m || typeof m.url !== 'string') return null;
+  const a = m.url.replace(/\/+$/, '');
+  return MEDYA_ADRES_DESENI.test(a) ? a : null;
 }
 
-function medyaSunucusuTaze(){
-  const m = medyaSunucusu;
-  return !!(m && typeof m.ts === 'number' && Math.abs(sunucuSaati() - m.ts) < MEDYA_SUNUCU_TAZE_MS);
+/* Sunucu yanıt veriyor mu: /saglik'in yanıtı (dosya sayısı, boş yer…) ya da
+   null. Aynı anda gelen yoklamalar tek isteği paylaşıyor. */
+const medyaYoklama = { adres: null, zaman: 0, sonuc: null, soz: null };
+async function medyaSunucusuYokla(adres, zorla){
+  const y = medyaYoklama;
+  if (!zorla && y.adres === adres) {
+    if (y.soz) return y.soz;
+    if (Date.now() - y.zaman < (y.sonuc ? 60000 : 20000)) return y.sonuc;
+  }
+  const soz = (async () => {
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 6000);
+    try {
+      const r = await fetch(adres + '/saglik', { cache: 'no-store', signal: ac.signal });
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j && j.durum ? j : null;
+    } catch (e) { return null; }
+    finally { clearTimeout(t); }
+  })();
+  Object.assign(y, { adres, soz });
+  const sonuc = await soz;
+  if (y.soz === soz) Object.assign(y, { sonuc, zaman: Date.now(), soz: null });
+  return sonuc;
+}
+/* Yükleme sırasında bağlantı koptu: bir süre yeniden denemesin, doğrudan Firebase'e yazsın. */
+function medyaSunucusuDustu(adres){
+  Object.assign(medyaYoklama, { adres, sonuc: null, zaman: Date.now(), soz: null });
+}
+
+/* Yükleme yapılabilecek sunucunun adresi, ya da null (ayarlı değil / yanıt vermiyor). */
+async function kullanilirMedyaSunucusu(){
+  const a = await medyaSunucuAdresi();
+  if (!a) return null;
+  return (await medyaSunucusuYokla(a)) ? a : null;
 }
 
 /* Kayıt sunucudaysa dosyanın adresi; değilse kaydın kendi adresi (eski
@@ -22810,8 +22961,8 @@ async function medyaAdresi(bilgi){
    yazsın). İptalde yarım yüklemeyi sunucudan da siler. */
 async function sunucuyaYukle(blob, mime, ilerleme, iptalRef, sid){
   if (!auth || !auth.currentUser || !blob || !blob.size) return null;
-  const adres = await medyaSunucuAdresi();
-  if (!adres || !medyaSunucusuTaze()) return null;
+  const adres = await kullanilirMedyaSunucusu();
+  if (!adres) return null;
   const sm = (m) => (m && m.message) || String(m);
   const istek = async (yol, sec, sureMs, zorla) => {
     const belirtec = await auth.currentUser.getIdToken(!!zorla);
@@ -22844,6 +22995,7 @@ async function sunucuyaYukle(blob, mime, ilerleme, iptalRef, sid){
     id = j.id; parca = Math.max(256 * 1024, Math.min(16 * 1024 * 1024, Number(j.parca) || 4 * 1024 * 1024));
   } catch (e) {
     videoGunluk.push('medya sunucusuna ulaşılamadı (' + sm(e) + ') — Firebase\'e yazılıyor');
+    medyaSunucusuDustu(adres);
     return null;
   }
 
@@ -22870,6 +23022,7 @@ async function sunucuyaYukle(blob, mime, ilerleme, iptalRef, sid){
       if (iptalMi()) { birak(); throw yuklemeIptalHatasi(); }
       if ((e && e.kalici) || ++ardisikHata > 6) {
         videoGunluk.push('medya sunucusuna yükleme yarıda kaldı (' + sm(e) + ') — Firebase\'e yazılıyor');
+        if (!(e && e.kalici)) medyaSunucusuDustu(adres);
         birak();
         return null;
       }
@@ -22921,7 +23074,7 @@ async function medyaYaz(medyaId, veri, ilerleme, iptalRef, ekBilgi){
      yalnız oradan tanıyor. Eskiden tek düğümlü görsellerde `bilgi` yoktu ve
      kimliğini bilen herkes görselin üstüne yazabiliyordu. */
   /* Sunucu açıksa her şey (küçük görseller dahil) oraya gidiyor. */
-  if (await medyaSunucuAdresi() && medyaSunucusuTaze()) {
+  if (await kullanilirMedyaSunucusu()) {
     try {
       const b = await (await fetch(veri)).blob();
       if (await sunucuyaYaz(medyaId, b, b.type || 'application/octet-stream', ilerleme, iptalRef, ekBilgi)) {
@@ -22972,7 +23125,7 @@ async function medyaYazDosya(medyaId, dosya, ilerleme, iptalRef, ustveri){
      MEDYA SUNUCUSU açıksa dosya oraya OLDUĞU GİBİ gidiyor (Range destekli,
      parçalı biçime gerek yok). Videoda moov başta değilse başa alınıyor ki
      büyük video tamamı inmeden oynayabilsin. */
-  if (await medyaSunucuAdresi() && medyaSunucusuTaze()) {
+  if (await kullanilirMedyaSunucusu()) {
     let gonderilecek = dosya, hizli = false;
     if (videoMu && /mp4|quicktime/.test(mime)) {
       try {

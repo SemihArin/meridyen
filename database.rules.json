@@ -296,6 +296,22 @@
         "$baska": {
           ".validate": false
         }
+      },
+      "medyaSunucusu": {
+        ".write": "auth != null && root.child('profil').child(auth.uid).child('yonetici').val() === true",
+        ".validate": "newData.hasChildren(['url', 'ayarlayan', 'ts'])",
+        "url": {
+          ".validate": "newData.isString() && newData.val().length <= 300 && newData.val().matches(/^https:\\/\\/[A-Za-z0-9.-]+(:[0-9]+)?(\\/[A-Za-z0-9._~\\/-]*)?$/)"
+        },
+        "ayarlayan": {
+          ".validate": "newData.isString() && newData.val() === auth.uid"
+        },
+        "ts": {
+          ".validate": "newData.isNumber() && newData.val() <= now + 60000"
+        },
+        "$baska": {
+          ".validate": false
+        }
       }
     },
     "bakimGunlugu": {

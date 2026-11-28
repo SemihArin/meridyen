@@ -220,6 +220,18 @@ const ret  = (ad, is) => bekle(ad, false, is);
     [ret, 'B sahte sunucu nabzı yazıyor', () => db(B).ref('sistem/bildirimSunucusu').set({ nabiz: Date.now(), kip: 'surekli' })],
     [ret, 'B bakım kipini açıyor', () => db(B).ref('sistem/bakim').set({ acik: true })],
     [izin, 'herkes sunucu nabzını okuyabiliyor', () => db(B).ref('sistem/bildirimSunucusu').get()],
+    // Medya sunucusunun adresi: yalnız yönetici ayarlar; uygulama medyayı buraya yüklüyor.
+    // Bir kullanıcı adresi değiştirebilseydi herkesin fotoğraflarını kendi sunucusuna çekerdi.
+    [izin, 'yönetici medya sunucusu adresini ayarlıyor', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'https://medya.ornek.com', ayarlayan: Y, ts: ZAMAN })],
+    [izin, 'yönetici yollu ve portlu adres ayarlıyor', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'https://ornek.com:8443/medya', ayarlayan: Y, ts: ZAMAN })],
+    [izin, 'yönetici adresi kaldırıyor', () => db(Y).ref('sistem/medyaSunucusu').remove()],
+    [ret, 'B medya sunucusu adresini değiştiriyor', () => db(B).ref('sistem/medyaSunucusu').set({ url: 'https://saldirgan.com', ayarlayan: B, ts: ZAMAN })],
+    [ret, 'B yalnız adres alanını değiştiriyor', () => db(B).ref('sistem/medyaSunucusu/url').set('https://saldirgan.com')],
+    [ret, 'yönetici bile http adres yazamıyor', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'http://medya.ornek.com', ayarlayan: Y, ts: ZAMAN })],
+    [ret, 'adreste boşluk/betik yok', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'https://a.com/"><script>', ayarlayan: Y, ts: ZAMAN })],
+    [ret, 'ayarlayan başkası gösterilemez', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'https://medya.ornek.com', ayarlayan: B, ts: ZAMAN })],
+    [ret, 'fazladan alan yok', () => db(Y).ref('sistem/medyaSunucusu').set({ url: 'https://medya.ornek.com', ayarlayan: Y, ts: ZAMAN, x: 1 })],
+    [izin, 'herkes medya sunucusu adresini okuyabiliyor', () => db(B).ref('sistem/medyaSunucusu').get()],
     [izin, 'A kendi rekorunu yazıyor', () => db(A).ref('oyun/enIyi/yilan/' + A).set(20)],
     [ret, "B, A'nın rekorunu yazıyor", () => db(B).ref('oyun/enIyi/yilan/' + A).set(0)],
     [ret, 'rekor sayı değil', () => db(A).ref('oyun/enIyi/yilan/' + A).set('çok')],

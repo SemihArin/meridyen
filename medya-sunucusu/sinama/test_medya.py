@@ -4,8 +4,8 @@
 Google'ın yerinde sahte bir anahtar sunucusu var: OpenSSL'in ürettiği RSA
 anahtarlarıyla Firebase biçiminde kimlik belirteçleri imzalıyoruz, sunucu
 bunları gerçek hayattaki gibi JWK adresinden çektiği açık anahtarla doğruluyor.
-Veritabanının yerinde de istekleri kaydeden sahte bir HTTP sunucusu var
-(dış adresin sistem/medyaSunucusu'na yazılması için).
+Belirteçleri imzalamak için sinama/erisim.py (bildirim sunucusununkinin
+aynısı) kullanılıyor; sunucunun kendisi imza ATMIYOR, yalnız doğruluyor.
 
   python3 sinama/test_medya.py         (openssl + requests gerekli)
 """
@@ -27,7 +27,8 @@ import requests
 
 KOK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, KOK)
-import erisim  # noqa: E402
+sys.path.insert(0, os.path.join(KOK, 'sinama'))
+import erisim  # noqa: E402  (yalnız sınamada: belirteç imzalamak için)
 import kimlik  # noqa: E402
 import medya_sunucusu as M  # noqa: E402
 
@@ -85,9 +86,8 @@ def belirtec(uid, a=A1, kid='k1', **degis):
     return h + '.' + b64(erisim.rs256_imzala(h.encode(), a))
 
 
-# ---------------- sahte Google + sahte veritabanı ----------------
+# ---------------- sahte Google ----------------
 
-DB_YAZIMLARI = []
 JWK_ISTEK = [0]
 
 
@@ -104,14 +104,6 @@ class Sahte(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(g)
 
-    def do_PUT(self):
-        n = int(self.headers.get('Content-Length', 0))
-        DB_YAZIMLARI.append((self.path, self.headers.get('Authorization'), json.loads(self.rfile.read(n))))
-        self.send_response(200)
-        self.send_header('Content-Length', '2')
-        self.end_headers()
-        self.wfile.write(b'{}')
-
 
 sahte = ThreadingHTTPServer(('127.0.0.1', 0), Sahte)
 threading.Thread(target=sahte.serve_forever, daemon=True).start()
@@ -125,15 +117,12 @@ class Surec:
         self.port = bos_port()
         self.dizin = os.path.join(GECICI, 'sunucu-%d' % self.port)
         os.makedirs(self.dizin)
-        for a in ('medya_sunucusu.py', 'kimlik.py', 'ortam.py', 'erisim.py'):
+        for a in ('medya_sunucusu.py', 'kimlik.py', 'ortam.py'):
             shutil.copy(os.path.join(KOK, a), self.dizin)
         self.ortam = dict(os.environ, PORT=str(self.port), MEDYA_DINLE='127.0.0.1', MERIDYEN_PROJE=PROJE,
                           MEDYA_JWK_ADRESI='http://%s/jwk' % SAHTE, MEDYA_DEPO=os.path.join(GECICI, 'depo'),
                           MEDYA_MIN_BOS_MB='0', MEDYA_EN_BUYUK_MB='50', MEDYA_PARCA_MB='1',
                           PYTHONUNBUFFERED='1')
-        for a in ('FIREBASE_DATABASE_EMULATOR_HOST', 'MERIDYEN_SERVIS_HESABI', 'MEDYA_GENEL_ADRES',
-                  'MERIDYEN_SERVIS_HESABI_DOSYASI', 'GOOGLE_APPLICATION_CREDENTIALS'):
-            self.ortam.pop(a, None)
         self.ortam.update(ek)
         self.adres = 'http://127.0.0.1:%d' % self.port
         self.gunluk = open(os.path.join(self.dizin, 'sunucu.log'), 'w')
@@ -407,24 +396,19 @@ def sinama_disk_ve_temizlik():
         s.kapat()
 
 
-def sinama_yayin():
-    print('\n— dış adresin veritabanına yazılması')
-    del DB_YAZIMLARI[:]
-    s = Surec(FIREBASE_DATABASE_EMULATOR_HOST=SAHTE, MERIDYEN_DB_NS='meridyen-830fb-default-rtdb')
+def sinama_sade():
+    print('\n— anahtarsız, tek başına')
+    s = Surec()
     try:
-        time.sleep(1)
-        ok('adres yokken hiçbir şey yazılmıyor', not DB_YAZIMLARI, DB_YAZIMLARI)
-        with open(os.path.join(s.dizin, '.genel-adres'), 'w') as f:
-            f.write('https://ornek-tunel.trycloudflare.com/\n')     # tünel betiği böyle yazıyor
-        son = time.time() + 20
-        while not DB_YAZIMLARI and time.time() < son:
-            time.sleep(0.3)
-        ok('tünel adresi gelince yazıldı', bool(DB_YAZIMLARI))
-        if DB_YAZIMLARI:
-            yol, _, g = DB_YAZIMLARI[-1]
-            ok('yol ve içerik', yol.startswith('/sistem/medyaSunucusu.json') and 'ns=meridyen-830fb-default-rtdb' in yol
-               and g['url'] == 'https://ornek-tunel.trycloudflare.com' and g['ts'] == {'.sv': 'timestamp'}, DB_YAZIMLARI[-1])
-        ok('sağlıkta da görünüyor', requests.get(s.adres + '/saglik').json()['genelAdres'] == 'https://ornek-tunel.trycloudflare.com')
+        g = s.gunlugu()
+        ok('servis hesabı istemiyor, veritabanına bağlanmıyor', 'servis hesabı' not in g and 'veritabanı' not in g, g[-300:])
+        h = requests.get(s.adres + '/saglik').json()
+        ok('sağlık: sürüm, boş alan, sınır', h['surum'] == M.SURUM and h['bosAlanMb'] >= 0 and 'genelAdres' not in h, h)
+        y = baslat(s, 'ali', 3)
+        id_ = y.json()['id']
+        requests.put(s.adres + '/yukle/%s?ofs=0' % id_, data=b'abc', headers=O('ali'))
+        requests.post(s.adres + '/yukle/%s/bitir' % id_, headers=O('ali'))
+        ok('sayım önbelleği yüklemeden sonra tazeleniyor', requests.get(s.adres + '/saglik').json()['dosya'] == h['dosya'] + 1)
     finally:
         s.kapat()
 
@@ -432,16 +416,16 @@ def sinama_yayin():
 def sinama_kopyalar():
     print('\n— ortak dosyalar')
     bildirim = os.path.join(os.path.dirname(KOK), 'sunucu')
-    for a in ('ortam.py', 'erisim.py'):
+    for a, burada in (('ortam.py', 'ortam.py'), ('erisim.py', 'sinama/erisim.py')):
         k = os.path.join(bildirim, a)
         if os.path.exists(k):
-            ok('%s bildirim sunucusundakiyle aynı' % a,
-               hashlib.sha256(open(k, 'rb').read()).digest() == hashlib.sha256(open(os.path.join(KOK, a), 'rb').read()).digest())
+            ok('%s bildirim sunucusundakiyle aynı' % burada,
+               hashlib.sha256(open(k, 'rb').read()).digest() == hashlib.sha256(open(os.path.join(KOK, burada), 'rb').read()).digest())
 
 
 if __name__ == '__main__':
     try:
-        for f in (sinama_kimlik, sinama_yardimci, sinama_uctan_uca, sinama_disk_ve_temizlik, sinama_yayin, sinama_kopyalar):
+        for f in (sinama_kimlik, sinama_yardimci, sinama_uctan_uca, sinama_disk_ve_temizlik, sinama_sade, sinama_kopyalar):
             try:
                 f()
             except Exception:

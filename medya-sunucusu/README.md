@@ -16,43 +16,48 @@ durduğu yer.
 
 ## Kurulum (bir kez)
 
-Klasörü kovana kopyala (zip'i aç), içinde:
+1. Klasörü kovana kopyala (zip'i aç), içinde:
 
-```sh
-./kur.sh
-```
+   ```sh
+   ./kur.sh
+   ```
 
-Kendiliğinden yaptığı iki şey:
+   Anahtar dosyası, tünel, hesap **istemiyor**. Bitince şunu görmelisin:
 
-1. **Cloudflare tüneli.** Uygulama sunucuya internetten, HTTPS ile ulaşmak
-   zorunda. Tünel bunu hesap, alan adı, modem ayarı olmadan sağlıyor
-   (`cloudflared`'ı kendisi kurar). Kendi adresin varsa: `./kur.sh --adres https://...`
-2. **Servis hesabı anahtarı.** Bildirim sunucusu aynı cihazda `../sunucu/`
-   klasöründeyse onun anahtarını bulup kullanır. Anahtar gerekiyor çünkü
-   sunucu kendi adresini veritabanına (`sistem/medyaSunucusu`) yazıyor;
-   uygulama adresi oradan öğreniyor.
+   ```
+   Sunucu ayağa kalkıyor — çalışıyor.
+     yerel adres: http://127.0.0.1:8090
+     depo       : 0 dosya, 0.0 MB; boş yer 51234 MB
+   ```
 
-Kurulum bitince şunu görmelisin:
+2. **Kalıcı linkini** (HTTPS) bu cihazın 8090 portuna yönlendir.
+   Port başka olsun istersen: `./kur.sh --port 9000`.
 
-```
-  dış adres : https://xxxx-yyyy.trycloudflare.com
-  depo      : 0 dosya, 0.0 MB; boş yer 51234 MB
-  internetten ulaşılıyor ✓
-```
+3. Uygulamada **Ayarlar → Yönetim → Kovan → Medya sunucusu**: linki yaz,
+   **Kaydet**. Panel kaydetmeden önce linki sınıyor ve sonra durumu hep
+   orada gösteriyor:
+
+   ```
+   ✓ Çalışıyor · 1284 dosya, 8,4 GB · boş yer 50,0 GB · sürüm 1.1
+   ```
+
+HTTPS şart: uygulama (web de APK da) http adrese bağlanamıyor.
 
 Termux'ta (Android) bildirim sunucusundaki gibi: Termux'un pil kısıtlaması
-kapalı olmalı, Termux:Boot bir kez açılmış olmalı (telefon açılınca hem
-sunucu hem tünel kendiliğinden başlar).
+kapalı olmalı, Termux:Boot bir kez açılmış olmalı (telefon açılınca sunucu
+kendiliğinden başlar).
 
 ## Nasıl çalışıyor
 
-- Uygulama yeni bir medya gönderirken `sistem/medyaSunucusu`'na bakıyor.
-  Adres varsa ve sunucu son 12 dakikada nabız yazmışsa dosyayı oraya
-  yüklüyor; **yoksa ya da yükleme olmazsa eskisi gibi Firebase'e** yazıyor.
-  Gönderen hiçbir fark görmüyor.
-- Mesajın medya kaydında **adres değil, yalnız dosya kimliği** duruyor. Tünel
-  her yeniden açılışta yeni adres alıyor; sunucu yeni adresi 15 sn içinde
-  veritabanına yazıyor, eski medyalar da yeni adresten açılıyor.
+- Link veritabanında `sistem/medyaSunucusu`'nda duruyor; kural onu **yalnız
+  yöneticiye** yazdırıyor (bir kullanıcı değiştirebilseydi herkesin
+  fotoğraflarını kendi sunucusuna çekebilirdi).
+- Uygulama yeni medya gönderirken sunucunun `/saglik` ucunu yokluyor (sonuç
+  1 dakika akılda tutuluyor). Yanıt veriyorsa dosya oraya gidiyor; **link
+  yoksa, sunucu yanıt vermiyorsa ya da yükleme yarıda kalırsa eskisi gibi
+  Firebase'e** yazılıyor. Gönderen hiçbir fark görmüyor.
+- Mesajın medya kaydında **link değil, yalnız dosya kimliği** duruyor. Link
+  değişirse (aynı cihaz, yeni adres) eski medyalar da yeni linkten açılıyor.
 - Eski (Firebase'deki) medyaların hepsi açılmaya devam ediyor; taşınmıyorlar.
 
 ### Erişim
@@ -74,10 +79,9 @@ sunucu hem tünel kendiliğinden başlar).
 | İş                | Linux (systemd)                         | Termux                              |
 |-------------------|-----------------------------------------|-------------------------------------|
 | Günlük            | `journalctl -u meridyen-medya -f`       | `tail -f medya.log`                 |
-| Tünel günlüğü     | `journalctl -u meridyen-medya-tunel -f` | `tail -f tunel.log`                 |
 | Yeniden başlat    | `./kur.sh`                              | `./kur.sh`                          |
 | Durdur / kaldır   | `./kur.sh --kaldir`                     | `./kur.sh --kaldir`                 |
-| Durum             | `curl localhost:8090/saglik`            | aynı                                |
+| Durum             | Yönetim paneli, ya da `curl localhost:8090/saglik` | aynı                     |
 
 `./kur.sh` her zaman yeniden çalıştırılabilir; ayarlar ve dosyalar silinmez.
 
@@ -85,12 +89,12 @@ sunucu hem tünel kendiliğinden başlar).
 
 | Ayar                         | Varsayılan          | Anlamı                                          |
 |------------------------------|---------------------|-------------------------------------------------|
+| `PORT`                       | `8090`              | kalıcı linkin yönlendirileceği port (`--port`)   |
+| `MEDYA_DINLE`                | `0.0.0.0`           | ters vekil aynı cihazdaysa `127.0.0.1` yeter     |
 | `MEDYA_DEPO`                 | `./depo`            | dosyaların klasörü (`./kur.sh --depo YOL`)       |
-| `MEDYA_GENEL_ADRES`          | (tünel bulur)       | kendi HTTPS adresin varsa (`./kur.sh --adres`)   |
 | `MEDYA_EN_BUYUK_MB`          | `2048`              | tek dosya sınırı                                 |
 | `MEDYA_MIN_BOS_MB`           | `1024`              | disk bu kadar boş kalsın; altında yükleme reddedilir |
 | `MEDYA_YARIM_OMUR_SAAT`      | `48`                | bitmeyen yüklemeler bu kadar sonra silinir      |
-| `PORT`                       | `8090`              | yerel port                                       |
 
 Dosyalar `depo/d/<ilk iki harf>/<kimlik>` olarak, yanında `.json` üstverisiyle
 duruyor. **Yedek almak = `depo/` klasörünü kopyalamak.**
@@ -98,20 +102,17 @@ duruyor. **Yedek almak = `depo/` klasörünü kopyalamak.**
 ## Bilinmesi gerekenler
 
 - **Cihaz kapalıysa** sunucudaki medya o sürede açılmaz (mesajlar açılır).
-  Yeni medya o sürede Firebase'e gider.
-- **Cloudflare hızlı tüneli** ücretsiz ve hesapsız ama Cloudflare bunun için
-  çalışma süresi garantisi vermiyor. Kalıcı bir çözüm istenirse: kendi alan
-  adınla adlandırılmış bir Cloudflare tüneli ya da ters vekil kur,
-  `./kur.sh --adres https://medya.senin-alanin.com` ile ver.
+  Yeni medya o sürede Firebase'e gider. Panel bunu "✗ Ulaşılamıyor" diye gösterir.
+- **Link başka bir cihaza** çevrilirse eski cihazdaki medyalar açılmaz (panel
+  kaydetmeden önce uyarıyor). Cihaz değişecekse `depo/` klasörünü yenisine taşı.
 - **Sunucu kapalıyken silinen** mesajın dosyası sunucuda kalır (kaydı
-  silindiği için kimse ulaşamaz). Yer açmak gerekirse `depo/` içinden
-  eski dosyalar silinebilir.
+  silindiği için kimse ulaşamaz).
 
 ## Sınamalar
 
 ```sh
-python3 sinama/test_medya.py     # sunucu: 85 sınama (gerçek süreç, sahte Google anahtarı)
-python3 sinama/test_kur.py       # kurulum: Linux + Termux benzetimi, sahte cloudflared
+python3 sinama/test_medya.py     # sunucu (gerçek süreç, sahte Google anahtarı)
+python3 sinama/test_kur.py       # kurulum: Linux + Termux benzetimi
 ```
 
 Uygulamanın istemci kodu da gerçek sunucuya karşı sınanıyor:

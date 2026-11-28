@@ -17,6 +17,7 @@ dosyayı da siliyor; sunucu bayat/ulaşılamaz/dolu iken eski yola (RTDB) düş�
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,15 +29,16 @@ sys.path.insert(0, os.path.join(KOK, 'medya-sunucusu', 'sinama'))
 from test_oyun import islev_cikar  # noqa: E402
 import test_medya as TM  # noqa: E402
 
-ISLEVLER = ['parcaDene', 'yuklemeIptalHatasi', 'medyaSunucusuDinle', 'medyaSunucuAdresi', 'medyaSunucusuTaze',
-            'medyaAdresi', 'sunucuyaYukle', 'sunucuyaYaz', 'medyaYaz', 'medyaYazDosya', 'medyaGetir', 'medyaSil']
-ASYNC = {'parcaDene', 'medyaSunucuAdresi', 'medyaAdresi', 'sunucuyaYukle', 'sunucuyaYaz', 'medyaYaz',
+ISLEVLER = ['parcaDene', 'yuklemeIptalHatasi', 'medyaSunucusuDinle', 'medyaSunucuAdresi', 'medyaSunucusuYokla',
+            'medyaSunucusuDustu', 'kullanilirMedyaSunucusu', 'medyaAdresiDuzelt', 'medyaAdresi', 'sunucuyaYukle', 'sunucuyaYaz', 'medyaYaz', 'medyaYazDosya', 'medyaGetir', 'medyaSil']
+ASYNC = {'parcaDene', 'medyaSunucuAdresi', 'medyaSunucusuYokla', 'kullanilirMedyaSunucusu', 'medyaAdresi', 'sunucuyaYukle', 'sunucuyaYaz', 'medyaYaz',
          'medyaYazDosya', 'medyaGetir', 'medyaSil'}
 
 DUZEN = r"""
 const SONUC = []; const ok = (ad, k, ay) => { SONUC.push([ad, !!k, k ? '' : String(ay === undefined ? '' : JSON.stringify(ay)).slice(0, 300)]); };
 const G = JSON.parse(process.env.SINAMA);
-const MEDYA_SUNUCU_TAZE_MS = 12 * 60 * 1000, MEDYA_SUNUCU_AKIS_ESIGI = 25 * 1024 * 1024, TEK_DUGUM_SINIR = 1.5 * 1024 * 1024;
+const medyaYoklama = { adres: null, zaman: 0, sonuc: null, soz: null };
+const MEDYA_SUNUCU_AKIS_ESIGI = 25 * 1024 * 1024, TEK_DUGUM_SINIR = 1.5 * 1024 * 1024;
 let medyaSunucusu = null, medyaSunucusuIlk = null;
 let videoGunluk = [];
 const sunucuSaati = () => Date.now();
@@ -77,7 +79,8 @@ async function mp4MoovBasaAl(){ return null; }
 function ikiliParcalariCek(){ return null; }
 function medyaBlobAdresi(){ return null; }
 
-const sunucuyuAyarla = async (url, ts) => { await db.ref('sistem/medyaSunucusu').set(url ? { url, ts: ts == null ? Date.now() : ts } : null); };
+const sunucuyuAyarla = async (url) => { await db.ref('sistem/medyaSunucusu').set(url ? { url, ayarlayan: 'y', ts: Date.now() } : null); };
+let saglikSayisi = 0;
 const rasgele = (n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) b[i] = (i * 7919 + n) & 255; return b; };
 const ayni = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const indir = async (u) => new Uint8Array(await (await fetch(u)).arrayBuffer());
@@ -168,17 +171,31 @@ SENARYO = r"""
     ben.uid = 'ali';
     auth.currentUser.getIdToken = async (zorla) => zorla ? G.ali : (belirtecSirasi.shift() || G.ali);
 
-    // 9) eski yola düşme
-    await sunucuyuAyarla(G.adres, Date.now() - 30 * 60 * 1000);
-    await medyaYaz('m7', 'data:image/jpeg;base64,' + 'A'.repeat(2 * 1024 * 1024), null, null, null);
-    ok('sunucu nabzı bayatsa eski yol (RTDB)', rtdbCagri.length === 1 && rtdbCagri[0][1] === 'm7', rtdbCagri);
+    // 9) yoklama: her yüklemede /saglik'e gidilmiyor
+    globalThis.fetch = async (u, s) => { if (/\/saglik$/.test(u)) saglikSayisi++; return gercekFetch(u, s); };
+    medyaYoklama.zaman = 0;
+    for (let i = 0; i < 3; i++) await medyaYaz('y' + i, resim, null, null, null);
+    globalThis.fetch = gercekFetch;
+    ok('üç yükleme tek yoklama (sonuç 1 dk akılda)', saglikSayisi === 1, saglikSayisi);
+
+    // 10) eski yola düşme
     rtdbCagri = [];
     await sunucuyuAyarla(G.kapali);
     const t0 = Date.now();
     await medyaYazDosya('m8', new Blob([rasgele(1000)], { type: 'image/png' }), null, null, null);
     ok('sunucuya ulaşılamıyorsa eski yol', rtdbCagri.length === 1 && rtdbCagri[0][1] === 'm8', rtdbCagri);
-    ok('...ve bunu hemen anlıyor (< 13 sn)', Date.now() - t0 < 13000, Date.now() - t0);
+    ok('...ve bunu hemen anlıyor (< 7 sn)', Date.now() - t0 < 7000, Date.now() - t0);
+    const t1 = Date.now();
+    await medyaYaz('m7', 'data:image/jpeg;base64,' + 'A'.repeat(2 * 1024 * 1024), null, null, null);
+    ok('ulaşılamayan sunucu 20 sn yeniden denenmiyor (ikinci yükleme beklemeden eski yola)',
+       rtdbCagri.length === 2 && rtdbCagri[1][1] === 'm7' && Date.now() - t1 < 1500, [rtdbCagri.length, Date.now() - t1]);
     rtdbCagri = [];
+    // yönetim panelinin link düzeltmesi
+    ok('link düzeltme: https eklenir, sondaki / atılır', medyaAdresiDuzelt('  medya.ornek.com/ ') === 'https://medya.ornek.com'
+       && medyaAdresiDuzelt('https://a.com/medya//') === 'https://a.com/medya' && medyaAdresiDuzelt('') === ''
+       && medyaAdresiDuzelt('http://a.com') === 'http://a.com');
+    ok('desen: geçerli linkler', ['https://medya.ornek.com', 'https://a.b.com:8443', 'https://a.com/x/y-z_1.2'].every(a => MEDYA_ADRES_DESENI.test(a)));
+    ok('desen: http, boşluk, tırnak, sorgu yok', ['http://a.com', 'https://a.com/x y', 'https://a.com/"x', 'https://a.com/?q=1', 'https://'].every(a => !MEDYA_ADRES_DESENI.test(a)));
     await sunucuyuAyarla('http://saldirgan.example.com');
     await medyaYaz('m9', resim, null, null, null);
     ok('https olmayan adres kullanılmıyor', rtdbCagri.length === 0 && (await db.ref('medya/m9/veri').get()).exists());
@@ -199,7 +216,16 @@ SENARYO = r"""
 
 def main():
     html = open(os.path.join(KOK, 'www/index.html'), encoding='utf-8').read()
-    js = DUZEN + '\n'.join(('async ' if ad in ASYNC else '') + islev_cikar(html, ad) for ad in ISLEVLER) + SENARYO
+    # Desen elle kopyalanmıyor: index.html'deki gerçek sabit. Kuraldaki ile aynı mı da burada.
+    m = re.search(r"^const MEDYA_ADRES_DESENI = (/.*?/);", html, re.M)
+    if not m:
+        sys.exit('HATA: MEDYA_ADRES_DESENI bulunamadı')
+    kural = json.load(open(os.path.join(KOK, 'database.rules.json')))['rules']['sistem']['medyaSunucusu']['url']['.validate']
+    kural_desen = re.search(r"matches\((/.*/)\)", kural).group(1)
+    ayni_desen = m.group(1) == kural_desen
+    print(('  ✓ ' if ayni_desen else '  ✗ ') + 'uygulamadaki link deseni veritabanı kuralındakiyle aynı'
+          + ('' if ayni_desen else '  — %s / %s' % (m.group(1), kural_desen)))
+    js = 'const MEDYA_ADRES_DESENI = ' + m.group(1) + ';\n' + DUZEN + '\n'.join(('async ' if ad in ASYNC else '') + islev_cikar(html, ad) for ad in ISLEVLER) + SENARYO
     # Sınama yalnız https adresleri kabul eden kodu denetliyor: yerel sunucuyu
     # https'li gibi göstermek yerine adres denetimini gevşetmiyoruz — onun
     # yerine yerel adresi "https" diye yazıp fetch'te http'ye çeviriyoruz.
@@ -230,7 +256,8 @@ def main():
         gecen += bool(k)
     if gecen != len(veri['sonuc']):
         print('  günlük:', veri['gunluk'][-6:])
-    toplam = len(veri['sonuc'])
+    toplam = len(veri['sonuc']) + 1
+    gecen += ayni_desen
     print('\n%s (%d/%d)' % ('TUMU GECTI' if gecen == toplam else 'BASARISIZ', gecen, toplam))
     sys.exit(0 if gecen == toplam else 1)
 

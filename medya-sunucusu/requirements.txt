@@ -1,5 +1,5 @@
 # Meridyen medya sunucusu — bağımlılıklar.
-# TEK bağımlılık requests (saf Python). Hiçbir şey derlenmiyor: Termux (32 bit
-# ARM dahil), Raspberry Pi, her Linux. İmza doğrulaması kimlik.py'de, servis
-# hesabı belirteci erisim.py'de saf Python.
+# TEK bağımlılık requests (saf Python; Google'ın açık anahtarlarını çekmek
+# için). Hiçbir şey derlenmiyor: Termux (32 bit ARM dahil), Raspberry Pi, her
+# Linux. İmza doğrulaması kimlik.py'de, saf Python.
 requests>=2.25,<3
