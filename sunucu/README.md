@@ -224,6 +224,37 @@ dosyaların içeriğini görmüyor ("bir görsel gönderdi" diye anlıyor).
 
 ---
 
+## Kontrol sayfası
+
+Sağlık ucunun portunda **`/kontrol`** adresinde bir yönetim sayfası var
+(Termux/Pi'de `http://localhost:8080/kontrol`, barındırma platformunda
+sunucunun adresi + `/kontrol`). Açmak için `.env`'e en az 10 harfli bir parola:
+
+```
+KONTROL_PAROLA=uzun-ve-tahmin-edilmez-bir-parola
+```
+
+Sayfada:
+- **Sunucu:** çalışıyor mu, sürüm, çalışma süresi, kuyruk akışı, kuyrukta bekleyen,
+  sayaçlar (gönderilen, başarısız, ölü belirteç…); başka bir sunucu çakışıyorsa ya da
+  FCM kurulum hatası varsa kırmızı uyarı.
+- **Meridyen YZ:** açık / molada / kapalı, model, sayaçlar, son hata; **Duraklat /
+  Sürdür** (yeniden başlatmada da kalır; moladayken YZ "kısa bir moladayım" der,
+  Gemini'ye gidilmez); **modeli sına** (bir soru sor, yanıtı ve süresini gör —
+  veritabanına bir şey yazmaz); kimlik metni ve **mutlak kurallar** (ekle/kaldır);
+  "kimliğini şimdi yeniden yazsın".
+- **Deneme bildirimi:** bir kişi seç, bütün cihazlarına hemen bildirim gönder; cihaz
+  cihaz sonucu görünür.
+- **Günlük:** sunucunun son 400 satırı canlı (uyarı/hata süzgeci).
+
+Güvenlik: parola yoksa sayfa kapalı (veri vermiyor). Oturum çerezi HttpOnly +
+SameSite=Strict, 12 saat, parolaya bağlı (parola değişince herkes düşer).
+Değiştiren her istek özel başlık istiyor (başka siteden tetiklenemez). Yanlış
+parola: adres başına 10 dakikada 8 deneme. Sıkı CSP; satır içi betik yok. `/`
+sağlık ucu (JSON) olduğu gibi duruyor.
+
+---
+
 ## Web bildirimleri için ek şart
 
 1. `www/firebase-messaging-sw.js` sitenin **kök dizininde** yayında olmalı.
@@ -251,6 +282,7 @@ python3 sinama/test_kur.py             # kur.sh (Linux ve Termux yolu) geçici k
 venv/bin/python sinama/test_uctan_uca.py   # gerçek sunucu süreçleri + veritabanı emülatörü
 python3 sinama/test_yz.py              # YZ saf mantığı + Gemini istemcisi (sahte sunucuya karşı)
 venv/bin/python sinama/test_yz_uctan_uca.py  # YZ: gerçek sunucu + emülatör + sahte Gemini/FCM
+venv/bin/python sinama/test_kontrol_uctan_uca.py  # kontrol sayfası: giriş, CSRF, eylemler
 ```
 
 Uçtan uca sınama (Java ve firebase-tools gerekir) gerçek `sunucu.py`

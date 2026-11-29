@@ -442,6 +442,9 @@ class YapayZeka:
         self.son_hata = None
         self.son_benlik = 0.0
         self._son_budama = 0.0
+        # Kontrol sayfasından duraklatılabilir; yapay/ayar/duraklat'ta kalıcı
+        # (yeniden başlatınca da duraklatılmış kalır).
+        self.duraklatildi = False
 
     # ---- kurulum ----
 
@@ -465,8 +468,40 @@ class YapayZeka:
                 'kullaniciAdlari/%s' % ad: self.uid,
             })
             log.info('YZ hesabı açıldı: @%s (%s)', ad, self.uid)
-        log.info('YZ hazır: @%s, model %s', ad, self.ayar.model)
+        self.duraklatildi = self.db.oku('yapay/ayar/duraklat') is True
+        log.info('YZ hazır: @%s, model %s%s', ad, self.ayar.model,
+                 ' (DURAKLATILMIŞ)' if self.duraklatildi else '')
         return self.uid
+
+    # ---- kontrol sayfası ----
+
+    def duraklat(self, evet: bool):
+        if evet:
+            self.db.yaz('yapay/ayar/duraklat', True)
+        else:
+            self.db.sil('yapay/ayar/duraklat')     # PUT null REST'te "No data supplied" hatası
+        self.duraklatildi = bool(evet)
+        log.info('YZ %s (kontrol sayfası)', 'duraklatıldı' if evet else 'sürdürüldü')
+
+    def sina(self, soru: str) -> dict:
+        """Modele tek bir soru: anahtar/model çalışıyor mu? Veritabanına hiçbir şey yazmaz."""
+        bas = time.monotonic()
+        metin = self.model.uret('Adın %s. Kısa ve Türkçe yanıt ver.' % self.ayar.ad,
+                                [{'role': 'user', 'parts': [{'text': soru[:1000]}]}],
+                                json_cikti=False, en_cok=400)
+        return {'yanit': metin.strip()[:2000], 'sureMs': int((time.monotonic() - bas) * 1000)}
+
+    def kural_ekle(self, kural: str, ekleyen='kontrol-sayfasi'):
+        kural = ' '.join(str(kural).split())[:300]
+        if not kural:
+            raise ValueError('kural boş')
+        self.db.yaz('yapay/benlik/kurallar/' + push_kimligi(self.simdi()),
+                    {'kural': kural, 'ekleyen': ekleyen, 'ts': {'.sv': 'timestamp'}})
+
+    def kural_sil(self, anahtar: str):
+        if not re.match(r'^[-0-9A-Za-z_]{1,40}$', anahtar or ''):
+            raise ValueError('geçersiz anahtar')
+        self.db.sil('yapay/benlik/kurallar/' + anahtar)
 
     # ---- yardımcılar ----
 
@@ -571,6 +606,10 @@ class YapayZeka:
                                      {'yapay/hafiza/' + gonderen: None, 'yapay/kisi/' + gonderen: None},
                                      'unut', bas)
 
+            if self.duraklatildi:
+                self.sayac['atlanan'] += 1
+                return self._yanitla(sid, gonderen, mid, 'Şu an kısa bir moladayım; biraz sonra yine yaz.',
+                                     {}, 'mola', bas)
             if not self.hiz.izin_ver(gonderen, time.monotonic()):
                 self.sayac['sinir'] += 1
                 return self._yanitla(sid, gonderen, mid, 'Bugün epey konuştuk; biraz dinleneyim, '
@@ -786,6 +825,7 @@ class YapayZeka:
 
     def nabiz(self):
         return {'nabiz': {'.sv': 'timestamp'}, 'surum': SURUM, 'model': self.ayar.model,
+                'duraklatildi': self.duraklatildi,
                 'uid': self.uid, 'kullanici': self.ayar.kullanici, 'sayac': dict(self.sayac),
                 'sonHata': self.son_hata}
 
@@ -795,6 +835,8 @@ class YapayZeka:
             for ad, is_ in (('etiket', self.etiketleri_tara), ('benlik', self.benlik_dusun), ('buda', self.buda)):
                 if self.dur.is_set():
                     return
+                if self.duraklatildi and ad != 'buda':
+                    continue            # molada: etiketler kutuda bekler, sürdürünce yanıtlanır
                 try:
                     is_()
                 except Exception as e:

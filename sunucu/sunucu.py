@@ -49,6 +49,7 @@ import requests
 
 import bildirim as B
 import erisim
+import kontrol as K
 import ortam as env_dosyasi
 import yz as Y
 
@@ -315,6 +316,8 @@ class Sunucu:
                           devredilen=0, eski=0, hatali=0, hiz_siniri=0, yeniden_deneme=0, yz=0)
         self.yz = None                  # Y.YapayZeka; YZ_ANAHTAR yoksa kapalı
         self.yz_durum = 'kapalı'
+        self.kontrol = None             # K.Kontrol: /kontrol sayfası (KONTROL_PAROLA)
+        self.kuyruk_bekleyen = None     # son taramada kuyruktaki kayıt sayısı
 
     # ---- yardımcılar ----
 
@@ -470,6 +473,7 @@ class Sunucu:
     def tara(self):
         veri = self.db.oku(self.kuyruk)
         self.son_tarama_basarili = time.monotonic()
+        self.kuyruk_bekleyen = len(veri) if isinstance(veri, dict) else 0
         if not isinstance(veri, dict):
             with self.kilit:
                 self.yeniden.clear()
@@ -819,7 +823,29 @@ class Sunucu:
         sunucu = self
 
         class Isleyici(BaseHTTPRequestHandler):
+            def _kontrol(self, yontem):
+                """/kontrol… → kontrol sayfası; değilse False."""
+                if not (self.path == '/kontrol' or self.path.startswith(('/kontrol/', '/kontrol?'))):
+                    return False
+                if sunucu.kontrol is None:
+                    kod, basliklar, govde = 404, {'Content-Type': 'text/plain; charset=utf-8'}, b'yok'
+                else:
+                    kod, basliklar, govde = sunucu.kontrol.isle(self, yontem)
+                self.send_response(kod)
+                for a, d in basliklar.items():
+                    self.send_header(a, d)
+                self.send_header('Content-Length', str(len(govde)))
+                self.end_headers()
+                self.wfile.write(govde)
+                return True
+
+            def do_POST(self):
+                if not self._kontrol('POST'):
+                    self.send_error(404)
+
             def do_GET(self):
+                if self._kontrol('GET'):
+                    return
                 saglikli, d = sunucu.durum()
                 govde = json.dumps(d, ensure_ascii=False, indent=1).encode('utf-8')
                 self.send_response(200 if saglikli else 503)
@@ -838,6 +864,9 @@ class Sunucu:
             return None
         threading.Thread(target=h.serve_forever, name='saglik', daemon=True).start()
         log.info('sağlık ucu: http://localhost:%d', h.server_address[1])
+        if self.kontrol is not None:
+            log.info('kontrol sayfası: http://localhost:%d/kontrol%s', h.server_address[1],
+                     '' if self.kontrol.acik else ' (KAPALI: .env\'de KONTROL_PAROLA yok ya da 10 harften kısa)')
         return h
 
 
@@ -859,6 +888,8 @@ def main():
     okunan = env_dosyasi.yukle()
     logging.basicConfig(level=os.environ.get('MERIDYEN_GUNLUK', 'INFO'),
                         format='%(asctime)s %(levelname)s %(message)s', datefmt='%Y-%m-%d %H:%M:%S')
+    tampon = K.GunlukTamponu()
+    logging.getLogger().addHandler(tampon)
     if okunan:
         log.info('ayarlar okundu: %s', okunan)
     ayar, db, fcm = kur()
@@ -868,6 +899,7 @@ def main():
         model = Y.Gemini(yz_ayar.anahtar, yz_ayar.model, yz_ayar.url)
         s.yz = Y.YapayZeka(yz_ayar, db, model, s.sunucu_simdi, s.kimlik)
         s.yz_durum = 'kuruluyor'
+    s.kontrol = K.Kontrol(s, os.environ.get('KONTROL_PAROLA', ''), tampon)
     signal.signal(signal.SIGTERM, s.durdur)
     signal.signal(signal.SIGINT, s.durdur)
     s.saglik_ucunu_ac()

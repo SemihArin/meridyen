@@ -1,0 +1,766 @@
+"""Meridyen sunucusu — KONTROL SAYFASI.
+
+Sunucunun sağlık ucunun açıldığı portta `/kontrol` adresinde bir yönetim
+sayfası: sunucu ve YZ'nin durumu, sayaçlar, canlı günlük, deneme bildirimi,
+YZ'yi duraklatma/sürdürme, modeli sınama, kimlik metni ve mutlak kurallar.
+`/` (JSON sağlık ucu) olduğu gibi kalıyor; izleme araçları ve kur.sh ona bakıyor.
+
+GÜVENLİK:
+  - Parola `.env`'deki KONTROL_PAROLA (en az 10 harf). Yoksa sayfa KAPALI:
+    yalnız nasıl açılacağını söyleyen bir ekran, hiçbir veri yok.
+  - Oturum çerezi: HttpOnly, SameSite=Strict, yol /kontrol, 12 saat. İçeriği
+    parolaya bağlı HMAC: parola değişince bütün oturumlar düşer.
+  - Değiştiren her istek POST + `X-Kontrol: 1` başlığı + JSON gövde: başka
+    bir siteden form ya da basit istekle tetiklenemez (CSRF).
+  - Yanlış parola: adres başına 10 dakikada 8, toplamda 40 deneme.
+  - Sıkı CSP: sayfa yalnız kendi dosyalarını yükler; satır içi betik yok;
+    veriler sayfaya yalnız textContent ile yazılır.
+"""
+from __future__ import annotations
+
+import collections
+import hashlib
+import hmac
+import json
+import logging
+import threading
+import time
+from urllib.parse import urlparse
+
+import bildirim as B
+
+OTURUM_SN = 12 * 3600
+EN_KISA_PAROLA = 10
+GOVDE_SINIRI = 64 * 1024
+
+
+# ================= GÜNLÜK TAMPONU =================
+
+class GunlukTamponu(logging.Handler):
+    """Son N günlük satırı bellekte: barındırma platformunda günlüğe ulaşmak zor."""
+
+    def __init__(self, sinir=400):
+        super().__init__(level=logging.INFO)
+        self.satirlar = collections.deque(maxlen=sinir)
+        self.sira = 0
+        self._k = threading.Lock()
+
+    def emit(self, kayit):
+        try:
+            metin = kayit.getMessage()
+        except Exception:
+            metin = str(kayit.msg)
+        with self._k:
+            self.sira += 1
+            self.satirlar.append({'n': self.sira, 'ts': int(kayit.created * 1000),
+                                  'seviye': kayit.levelname, 'metin': metin[:600]})
+
+    def sonra(self, n=0):
+        with self._k:
+            return [s for s in self.satirlar if s['n'] > n]
+
+
+# ================= GİRİŞ SINIRI =================
+
+class GirisSiniri:
+    def __init__(self, kisi=8, toplam=40, pencere=600.0):
+        self.kisi, self.toplam, self.pencere = kisi, toplam, pencere
+        self._h = collections.defaultdict(collections.deque)
+        self._hepsi = collections.deque()
+        self._k = threading.Lock()
+
+    def _temizle(self, q, simdi):
+        while q and simdi - q[0] > self.pencere:
+            q.popleft()
+
+    def engelli_mi(self, adres, simdi):
+        with self._k:
+            q = self._h[adres]
+            self._temizle(q, simdi)
+            self._temizle(self._hepsi, simdi)
+            return len(q) >= self.kisi or len(self._hepsi) >= self.toplam
+
+    def yanlis(self, adres, simdi):
+        with self._k:
+            self._h[adres].append(simdi)
+            self._hepsi.append(simdi)
+            if len(self._h) > 2000:
+                self._h = collections.defaultdict(collections.deque,
+                                                  {a: q for a, q in self._h.items() if q})
+
+
+# ================= KONTROL =================
+
+class Kontrol:
+    def __init__(self, sunucu, parola: str, tampon: GunlukTamponu, saat=time.time):
+        self.s = sunucu
+        self.parola = parola or ''
+        self.tampon = tampon
+        self.saat = saat
+        self.sinir = GirisSiniri()
+        self._anahtar = hashlib.sha256(('meridyen-kontrol|' + self.parola).encode('utf-8')).digest()
+
+    @property
+    def acik(self):
+        return len(self.parola) >= EN_KISA_PAROLA
+
+    # ---- oturum ----
+
+    def belirtec_ver(self):
+        bitis = int(self.saat()) + OTURUM_SN
+        imza = hmac.new(self._anahtar, str(bitis).encode(), hashlib.sha256).hexdigest()
+        return '%d.%s' % (bitis, imza)
+
+    def belirtec_gecerli(self, belirtec):
+        try:
+            bitis_s, imza = (belirtec or '').split('.', 1)
+            bitis = int(bitis_s)
+        except ValueError:
+            return False
+        dogru = hmac.new(self._anahtar, str(bitis).encode(), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(dogru, imza) and bitis > self.saat()
+
+    @staticmethod
+    def _cerez(basliklar):
+        for parca in (basliklar.get('Cookie') or '').split(';'):
+            ad, _, deger = parca.strip().partition('=')
+            if ad == 'kontrol':
+                return deger
+        return ''
+
+    @staticmethod
+    def _adres(istek):
+        ileri = istek.headers.get('X-Forwarded-For')
+        return (ileri.split(',')[0].strip() if ileri else istek.client_address[0]) or '?'
+
+    # ---- HTTP ----
+
+    def isle(self, istek, yontem):
+        """BaseHTTPRequestHandler'dan gelen /kontrol… isteği. (kod, başlıklar, gövde)"""
+        yol = urlparse(istek.path).path.rstrip('/') or '/'
+        if yontem == 'GET' and yol == '/kontrol':
+            return self._dosya(SAYFA, 'text/html; charset=utf-8')
+        if yontem == 'GET' and yol == '/kontrol/kontrol.css':
+            return self._dosya(CSS, 'text/css; charset=utf-8')
+        if yontem == 'GET' and yol == '/kontrol/kontrol.js':
+            return self._dosya(JS, 'application/javascript; charset=utf-8')
+        if not self.acik:
+            return self._json(503, {'hata': 'kapali'})
+        if yontem == 'POST' and yol == '/kontrol/giris':
+            return self._giris(istek)
+        oturum = self.belirtec_gecerli(self._cerez(istek.headers))
+        if yontem == 'POST' and yol == '/kontrol/cikis':
+            return self._json(200, {'tamam': True}, cerez=self._cerez_metni(istek, '', 0))
+        if not oturum:
+            return self._json(401, {'hata': 'oturum yok'})
+        if yontem == 'GET' and yol == '/kontrol/veri':
+            n = 0
+            try:
+                n = int((urlparse(istek.path).query.partition('gunluk=')[2] or '0').split('&')[0])
+            except ValueError:
+                pass
+            return self._json(200, self.veri(n))
+        if yontem == 'GET' and yol == '/kontrol/yz':
+            return self._json(200, self.yz_veri())
+        if yontem == 'GET' and yol == '/kontrol/kullanicilar':
+            return self._json(200, self.kullanicilar())
+        if yontem == 'POST' and yol == '/kontrol/eylem':
+            if istek.headers.get('X-Kontrol') != '1':
+                return self._json(403, {'hata': 'eksik başlık'})
+            govde = self._govde(istek)
+            if govde is None:
+                return self._json(400, {'hata': 'gövde JSON değil'})
+            try:
+                return self._json(200, self.eylem(govde))
+            except ValueError as e:
+                return self._json(400, {'hata': str(e)})
+            except Exception as e:
+                logging.getLogger('meridyen').warning('kontrol eylemi düştü: %s', e)
+                return self._json(500, {'hata': '%s: %s' % (type(e).__name__, str(e)[:200])})
+        return self._json(404, {'hata': 'yok'})
+
+    def _govde(self, istek):
+        try:
+            n = int(istek.headers.get('Content-Length') or 0)
+        except ValueError:
+            return None
+        if n < 0 or n > GOVDE_SINIRI:
+            return None
+        try:
+            v = json.loads(istek.rfile.read(n) or b'{}')
+        except ValueError:
+            return None
+        return v if isinstance(v, dict) else None
+
+    def _giris(self, istek):
+        adres, simdi = self._adres(istek), time.monotonic()
+        if self.sinir.engelli_mi(adres, simdi):
+            return self._json(429, {'hata': 'Çok fazla yanlış deneme. 10 dakika sonra yine dene.'})
+        govde = self._govde(istek) or {}
+        p = govde.get('parola') if isinstance(govde.get('parola'), str) else ''
+        if not hmac.compare_digest(p.encode('utf-8'), self.parola.encode('utf-8')):
+            self.sinir.yanlis(adres, simdi)
+            logging.getLogger('meridyen').warning('kontrol sayfası: yanlış parola (%s)', adres)
+            return self._json(401, {'hata': 'Parola yanlış.'})
+        return self._json(200, {'tamam': True}, cerez=self._cerez_metni(istek, self.belirtec_ver(), OTURUM_SN))
+
+    @staticmethod
+    def _cerez_metni(istek, deger, sure):
+        guvenli = istek.headers.get('X-Forwarded-Proto', '').lower() == 'https'
+        return 'kontrol=%s; Path=/kontrol; HttpOnly; SameSite=Strict; Max-Age=%d%s' % (
+            deger, sure, '; Secure' if guvenli else '')
+
+    @staticmethod
+    def _guvenlik():
+        return {
+            'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; "
+                                       "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+                                       "form-action 'self'; frame-ancestors 'none'",
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'X-Frame-Options': 'DENY',
+            'Cache-Control': 'no-store',
+        }
+
+    def _dosya(self, metin, tur):
+        b = self._guvenlik()
+        b['Content-Type'] = tur
+        return 200, b, metin.encode('utf-8')
+
+    def _json(self, kod, veri, cerez=None):
+        b = self._guvenlik()
+        b['Content-Type'] = 'application/json; charset=utf-8'
+        if cerez:
+            b['Set-Cookie'] = cerez
+        return kod, b, json.dumps(veri, ensure_ascii=False).encode('utf-8')
+
+    # ---- veri ----
+
+    def veri(self, gunluk_sonra=0):
+        saglikli, d = self.s.durum()
+        d['saglikli'] = saglikli
+        d['kuyrukBekleyen'] = self.s.kuyruk_bekleyen
+        d['gunluk'] = self.tampon.sonra(gunluk_sonra)
+        return d
+
+    def yz_veri(self):
+        yz = self.s.yz
+        if yz is None:
+            return {'acik': False, 'durum': self.s.yz_durum}
+        benlik = (self.s.db.oku('yapay/benlik') or {}) if yz.uid else {}
+        kurallar = benlik.get('kurallar') if isinstance(benlik.get('kurallar'), dict) else {}
+        return {
+            'acik': True, 'durum': self.s.yz_durum, 'uid': yz.uid, 'kullanici': yz.ayar.kullanici,
+            'ad': yz.ayar.ad, 'model': yz.ayar.model, 'duraklatildi': yz.duraklatildi,
+            'sayac': dict(yz.sayac), 'sonHata': yz.son_hata,
+            'benlik': {'metin': benlik.get('metin') or '', 'surum': benlik.get('surum'),
+                       'guncelleme': benlik.get('guncelleme')},
+            'kurallar': [{'anahtar': k, 'kural': (v or {}).get('kural', ''), 'ts': (v or {}).get('ts')}
+                         for k, v in sorted(kurallar.items()) if isinstance(v, dict)],
+        }
+
+    def kullanicilar(self):
+        adlar = self.s.db.oku('kullaniciAdlari') or {}
+        cihazli = self.s.db.oku('cihazlar', shallow=True) or {}
+        yz_uid = self.s.yz.uid if self.s.yz is not None else None
+        liste = [{'uid': uid, 'kullanici': ad, 'cihaz': uid in cihazli}
+                 for ad, uid in sorted(adlar.items()) if isinstance(uid, str) and uid != yz_uid]
+        return {'kullanicilar': liste}
+
+    # ---- eylemler ----
+
+    def eylem(self, g):
+        ad = g.get('eylem')
+        yz = self.s.yz
+        if ad == 'deneme':
+            return self.deneme_bildirimi(g.get('uid'), g.get('metin'))
+        if ad in ('yz-duraklat', 'yz-surdur', 'yz-sina', 'benlik', 'kural-ekle', 'kural-sil'):
+            if yz is None or not yz.uid:
+                raise ValueError('YZ açık değil (.env\'de YZ_ANAHTAR yok ya da hesap kurulamadı)')
+        if ad == 'yz-duraklat':
+            yz.duraklat(True)
+            return {'tamam': True, 'duraklatildi': True}
+        if ad == 'yz-surdur':
+            yz.duraklat(False)
+            return {'tamam': True, 'duraklatildi': False}
+        if ad == 'yz-sina':
+            soru = g.get('soru') if isinstance(g.get('soru'), str) else ''
+            return yz.sina(soru.strip() or 'Merhaba! Kendini bir cümleyle tanıtır mısın?')
+        if ad == 'benlik':
+            return {'tamam': bool(yz.benlik_dusun(zorla=True))}
+        if ad == 'kural-ekle':
+            yz.kural_ekle(g.get('kural') or '')
+            return {'tamam': True}
+        if ad == 'kural-sil':
+            yz.kural_sil(g.get('anahtar') or '')
+            return {'tamam': True}
+        raise ValueError('bilinmeyen eylem')
+
+    def deneme_bildirimi(self, uid, metin):
+        if not isinstance(uid, str) or not uid or '/' in uid or len(uid) > 128:
+            raise ValueError('kullanıcı seç')
+        metin = (metin if isinstance(metin, str) else '').strip()[:180] or 'Deneme bildirimi — her şey çalışıyor.'
+        cihazlar = self.s.db.oku('cihazlar/' + uid) or {}
+        if not cihazlar:
+            return {'gonderilen': 0, 'toplam': 0, 'sonuclar': [],
+                    'not': 'Bu kişinin kayıtlı cihazı yok: uygulamayı açıp bildirim izni vermeli.'}
+        kayit = {'hedef': uid, 'gonderen': 'DENEME', 'gonderenAd': 'Meridyen', 'tur': 'mesaj',
+                 'baslik': 'Meridyen', 'metin': metin, 'mid': 'deneme-%d' % int(time.time() * 1000)}
+        isler, _ = B.mesajlari_kur(kayit, cihazlar, 'deneme')
+        sonuclar = []
+        for anahtar, mesaj in isler:
+            tamam, hata = self.s.fcm.gonder(mesaj)
+            c = cihazlar.get(anahtar) or {}
+            sonuclar.append({'cihaz': anahtar, 'tamam': tamam,
+                             'tur': 'web' if c.get('tarayici') else 'telefon',
+                             'hata': None if tamam else '%s %s %s' % (hata[0], hata[1], hata[2][:80])})
+        logging.getLogger('meridyen').info('kontrol sayfası: deneme bildirimi %s → %d/%d',
+                                           uid[:8], sum(1 for x in sonuclar if x['tamam']), len(sonuclar))
+        return {'gonderilen': sum(1 for x in sonuclar if x['tamam']), 'toplam': len(sonuclar), 'sonuclar': sonuclar}
+
+
+# ================= SAYFA =================
+
+SAYFA = """<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<title>Meridyen Kontrol</title>
+<link rel="stylesheet" href="/kontrol/kontrol.css">
+<script src="/kontrol/kontrol.js" defer></script>
+</head>
+<body>
+<header class="ust">
+  <div class="marka"><span class="logo">M</span><span>Meridyen <b>Kontrol</b></span></div>
+  <span class="rozet" id="genelDurum" hidden></span>
+  <button class="dugme hafif" id="cikisBtn" hidden>Çıkış</button>
+</header>
+
+<main id="girisEkrani" class="ortala" hidden>
+  <form class="kart giris" id="girisFormu" autocomplete="on">
+    <h1>Sunucu kontrolü</h1>
+    <p class="soluk">Bildirim + YZ sunucusunun yönetim sayfası.</p>
+    <label for="parola">Parola</label>
+    <input type="password" id="parola" autocomplete="current-password" required>
+    <button class="dugme ana" type="submit">Giriş</button>
+    <p class="hata" id="girisHata" role="alert"></p>
+  </form>
+</main>
+
+<main id="kapaliEkrani" class="ortala" hidden>
+  <div class="kart giris">
+    <h1>Kontrol sayfası kapalı</h1>
+    <p class="soluk">Açmak için sunucunun <code>.env</code> dosyasına en az 10 harfli bir parola yaz ve sunucuyu yeniden başlat:</p>
+    <pre>KONTROL_PAROLA=uzun-ve-tahmin-edilmez-bir-parola</pre>
+  </div>
+</main>
+
+<main id="panoEkrani" class="pano" hidden>
+  <section class="kart" id="sunucuKart">
+    <div class="kart-bas"><h2>Sunucu</h2><span class="soluk kucuk" id="tazelenme"></span></div>
+    <div class="uyari" id="uyarilar" hidden></div>
+    <dl class="bilgi" id="sunucuBilgi"></dl>
+    <div class="sayaclar" id="sayaclar"></div>
+  </section>
+
+  <section class="kart" id="yzKart">
+    <div class="kart-bas"><h2>Meridyen YZ</h2><span class="rozet" id="yzRozet"></span></div>
+    <div id="yzKapali" class="soluk" hidden>
+      YZ kapalı. Açmak için <code>.env</code>'e <code>YZ_ANAHTAR=…</code> (Gemini API anahtarı) yazıp sunucuyu yeniden başlat.
+    </div>
+    <div id="yzAcik" hidden>
+      <dl class="bilgi" id="yzBilgi"></dl>
+      <div class="sayaclar" id="yzSayaclar"></div>
+      <div class="satir-dugmeler">
+        <button class="dugme" id="yzDuraklatBtn"></button>
+        <button class="dugme" id="benlikBtn">Kimliğini şimdi yeniden yazsın</button>
+      </div>
+      <p class="hata" id="yzHata" role="alert"></p>
+      <h3>Modeli sına</h3>
+      <form class="tek-satir" id="sinaFormu">
+        <input id="sinaSoru" placeholder="Bir soru yaz (boşsa: kendini tanıt)" maxlength="1000">
+        <button class="dugme" type="submit">Sor</button>
+      </form>
+      <div class="yanit" id="sinaYanit" hidden></div>
+      <h3>Kimliği <span class="soluk kucuk" id="benlikSurum"></span></h3>
+      <p class="benlik" id="benlikMetin"></p>
+      <h3>Mutlak kurallar</h3>
+      <ul class="liste" id="kurallar"></ul>
+      <form class="tek-satir" id="kuralFormu">
+        <input id="kuralMetin" placeholder="Yeni kural (her yanıtta uygulanır)" maxlength="300">
+        <button class="dugme" type="submit">Ekle</button>
+      </form>
+    </div>
+  </section>
+
+  <section class="kart" id="denemeKart">
+    <div class="kart-bas"><h2>Deneme bildirimi</h2></div>
+    <p class="soluk kucuk">Seçtiğin kişinin bütün cihazlarına hemen bir bildirim gönderir.</p>
+    <form id="denemeFormu" class="dikey">
+      <label for="denemeKisi">Kişi</label>
+      <select id="denemeKisi"></select>
+      <label for="denemeMetin">Metin</label>
+      <input id="denemeMetin" maxlength="180" placeholder="Deneme bildirimi — her şey çalışıyor.">
+      <button class="dugme ana" type="submit">Gönder</button>
+    </form>
+    <ul class="liste" id="denemeSonuc"></ul>
+  </section>
+
+  <section class="kart genis" id="gunlukKart">
+    <div class="kart-bas"><h2>Günlük</h2>
+      <label class="secim"><input type="checkbox" id="yalnizUyari"> yalnız uyarı/hata</label></div>
+    <ol class="gunluk" id="gunluk"></ol>
+  </section>
+</main>
+</body>
+</html>
+"""
+
+CSS = """:root{
+  --zemin:#0b0d12;--yuzey:#12151c;--yuzey-2:#181c25;--yuzey-3:#1f2430;--ayrac:#262c39;
+  --yazi:#e8eaf0;--soluk:#969ca8;--vurgu:#7c5cff;--vurgu-z:rgba(124,92,255,.16);
+  --iyi:#3ecf8e;--iyi-z:rgba(62,207,142,.14);--uyari:#f5b041;--uyari-z:rgba(245,176,65,.14);
+  --hata:#ff5d6c;--hata-z:rgba(255,93,108,.14);
+  --k:12px;--k-sm:8px;
+  --yazi-ailesi:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--zemin);color:var(--yazi);font:15px/1.5 var(--yazi-ailesi);
+  -webkit-text-size-adjust:100%}
+[hidden]{display:none !important}
+code,pre{font-family:var(--mono);font-size:13px}
+pre{background:var(--yuzey-2);border:1px solid var(--ayrac);border-radius:var(--k-sm);padding:10px 12px;
+  overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+h1{font-size:22px;margin:0 0 4px}
+h2{font-size:16px;margin:0}
+h3{font-size:13px;margin:18px 0 8px;color:var(--soluk);text-transform:uppercase;letter-spacing:.06em;font-weight:600}
+.soluk{color:var(--soluk)}
+.kucuk{font-size:12.5px}
+.ust{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:12px;
+  padding:12px 16px;padding-top:max(12px,env(safe-area-inset-top));
+  background:rgba(11,13,18,.88);backdrop-filter:blur(10px);border-bottom:1px solid var(--ayrac)}
+.marka{display:flex;align-items:center;gap:10px;font-size:15px;margin-right:auto}
+.logo{width:30px;height:30px;border-radius:9px;background:var(--vurgu);display:grid;place-items:center;
+  font-weight:700;color:#fff}
+.rozet{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:12.5px;
+  font-weight:600;background:var(--yuzey-3);color:var(--soluk);white-space:nowrap}
+.rozet::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.rozet.iyi{background:var(--iyi-z);color:var(--iyi)}
+.rozet.uyari{background:var(--uyari-z);color:var(--uyari)}
+.rozet.kotu{background:var(--hata-z);color:var(--hata)}
+.ortala{min-height:calc(100vh - 60px);display:grid;place-items:center;padding:24px 16px}
+.pano{display:grid;grid-template-columns:1fr;gap:16px;padding:16px;max-width:1200px;margin:0 auto}
+@media (min-width:900px){
+  .pano{grid-template-columns:1fr 1fr;align-items:start}
+  .kart.genis{grid-column:1 / -1}
+  /* YZ kartı uzun: sağda iki satır kaplasın, sunucu + deneme solda alt alta. */
+  #yzKart{grid-column:2;grid-row:1 / span 2}
+  #sunucuKart{grid-column:1;grid-row:1}
+  #denemeKart{grid-column:1;grid-row:2}
+}
+.kart{background:var(--yuzey);border:1px solid var(--ayrac);border-radius:var(--k);padding:16px;min-width:0}
+.kart.giris{width:100%;max-width:380px;display:flex;flex-direction:column;gap:10px}
+.kart-bas{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+label{font-size:13px;color:var(--soluk)}
+input,select{width:100%;min-width:0;background:var(--yuzey-2);color:var(--yazi);border:1px solid var(--ayrac);
+  border-radius:var(--k-sm);padding:10px 12px;font:inherit}
+input:focus,select:focus{outline:2px solid var(--vurgu);outline-offset:1px;border-color:transparent}
+.dugme{appearance:none;border:1px solid var(--ayrac);background:var(--yuzey-3);color:var(--yazi);
+  border-radius:var(--k-sm);padding:9px 14px;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}
+.dugme:hover{border-color:var(--soluk)}
+.dugme:focus-visible{outline:2px solid var(--vurgu);outline-offset:2px}
+.dugme:disabled{opacity:.55;cursor:default}
+.dugme.ana{background:var(--vurgu);border-color:var(--vurgu);color:#fff}
+.dugme.hafif{background:transparent}
+.dugme.tehlike{color:var(--hata)}
+.hata{color:var(--hata);font-size:13.5px;margin:4px 0 0;min-height:1em}
+.uyari{background:var(--uyari-z);color:var(--uyari);border-radius:var(--k-sm);padding:10px 12px;
+  margin-bottom:12px;font-size:13.5px}
+.uyari.kotu{background:var(--hata-z);color:var(--hata)}
+.bilgi{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0 0 14px;font-size:14px}
+.bilgi dt{color:var(--soluk)}
+.bilgi dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.sayaclar{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:8px}
+.sayac{background:var(--yuzey-2);border-radius:var(--k-sm);padding:8px 10px}
+.sayac b{display:block;font-size:20px;font-variant-numeric:tabular-nums}
+.sayac span{font-size:12px;color:var(--soluk)}
+.sayac.kotu b{color:var(--hata)}
+.satir-dugmeler{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.tek-satir{display:flex;gap:8px}
+.dikey{display:flex;flex-direction:column;gap:8px}
+.dikey .dugme{align-self:flex-start;margin-top:4px}
+.yanit{margin-top:10px;background:var(--yuzey-2);border-left:3px solid var(--vurgu);border-radius:var(--k-sm);
+  padding:10px 12px;white-space:pre-wrap;font-size:14px}
+.benlik{margin:0;background:var(--yuzey-2);border-radius:var(--k-sm);padding:10px 12px;font-size:14px;
+  white-space:pre-wrap}
+.liste{list-style:none;margin:10px 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.liste li{display:flex;align-items:center;gap:10px;background:var(--yuzey-2);border-radius:var(--k-sm);
+  padding:8px 10px;font-size:14px}
+.liste li > span{flex:1;min-width:0;overflow-wrap:anywhere}
+.liste li.bos{color:var(--soluk)}
+.liste li.iyi::before,.liste li.kotu::before{content:"";width:8px;height:8px;border-radius:50%;flex:none}
+.liste li.iyi::before{background:var(--iyi)}
+.liste li.kotu::before{background:var(--hata)}
+.secim{display:flex;align-items:center;gap:6px;font-size:13px}
+.secim input{width:auto}
+.gunluk{list-style:none;margin:0;padding:8px 0;background:var(--yuzey-2);border-radius:var(--k-sm);
+  max-height:420px;overflow:auto;font:12.5px/1.55 var(--mono)}
+.gunluk li{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px}
+.gunluk time{color:var(--soluk)}
+.gunluk .sv{font-weight:700;color:var(--soluk)}
+.gunluk .WARNING .sv{color:var(--uyari)}
+.gunluk .ERROR .sv,.gunluk .CRITICAL .sv{color:var(--hata)}
+.gunluk .m{overflow-wrap:anywhere;white-space:pre-wrap}
+.gunluk.suz li:not(.WARNING):not(.ERROR):not(.CRITICAL){display:none}
+@media (max-width:520px){
+  .gunluk li{grid-template-columns:auto 1fr}
+  .gunluk .sv{display:none}
+  .tek-satir{flex-direction:column}
+  .tek-satir .dugme{align-self:flex-start}
+}
+"""
+
+JS = r"""(() => {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+  let gunlukSon = 0, zamanlayici = null, yzZaman = 0, kullanicilarYuklendi = false;
+
+  async function api(yol, govde) {
+    const s = { credentials: 'same-origin', headers: {} };
+    if (govde !== undefined) {
+      s.method = 'POST';
+      s.headers['Content-Type'] = 'application/json';
+      s.headers['X-Kontrol'] = '1';
+      s.body = JSON.stringify(govde);
+    }
+    const y = await fetch(yol, s);
+    let v = {};
+    try { v = await y.json(); } catch (e) {}
+    if (y.status === 401 && yol !== '/kontrol/giris') { ekran('giris'); throw new Error('oturum'); }
+    if (y.status === 503 && v.hata === 'kapali') { ekran('kapali'); throw new Error('kapali'); }
+    if (!y.ok) throw new Error(v.hata || ('HTTP ' + y.status));
+    return v;
+  }
+
+  function ekran(ad) {
+    $('#girisEkrani').hidden = ad !== 'giris';
+    $('#kapaliEkrani').hidden = ad !== 'kapali';
+    $('#panoEkrani').hidden = ad !== 'pano';
+    $('#cikisBtn').hidden = ad !== 'pano';
+    $('#genelDurum').hidden = ad !== 'pano';
+    if (ad !== 'pano' && zamanlayici) { clearInterval(zamanlayici); zamanlayici = null; }
+    if (ad === 'giris') setTimeout(() => $('#parola').focus(), 30);
+  }
+
+  const el = (etiket, sinif, metin) => {
+    const e = document.createElement(etiket);
+    if (sinif) e.className = sinif;
+    if (metin !== undefined && metin !== null) e.textContent = String(metin);
+    return e;
+  };
+  function bilgiCiz(kutu, satirlar) {
+    kutu.replaceChildren();
+    satirlar.forEach(([a, b]) => { kutu.append(el('dt', '', a), el('dd', '', b)); });
+  }
+  function sayacCiz(kutu, liste) {
+    kutu.replaceChildren();
+    liste.forEach(([ad, deger, kotu]) => {
+      const d = el('div', 'sayac' + (kotu && deger ? ' kotu' : ''));
+      d.append(el('b', '', deger == null ? '—' : deger), el('span', '', ad));
+      kutu.append(d);
+    });
+  }
+  const sure = (sn) => {
+    if (sn == null) return '—';
+    const g = Math.floor(sn / 86400), s = Math.floor(sn % 86400 / 3600), d = Math.floor(sn % 3600 / 60);
+    return g ? g + ' gün ' + s + ' sa' : s ? s + ' sa ' + d + ' dk' : d + ' dk ' + Math.floor(sn % 60) + ' sn';
+  };
+  const saat = (ms) => ms ? new Date(ms).toLocaleTimeString('tr-TR') : '';
+  const tarih = (ms) => ms ? new Date(ms).toLocaleString('tr-TR') : '';
+
+  async function tazele() {
+    let v;
+    try { v = await api('/kontrol/veri?gunluk=' + gunlukSon); } catch (e) {
+      if (e.message !== 'oturum' && e.message !== 'kapali') $('#tazelenme').textContent = 'bağlantı yok: ' + e.message;
+      return;
+    }
+    const g = $('#genelDurum');
+    g.textContent = v.saglikli ? 'Çalışıyor' : 'Sorunlu';
+    g.className = 'rozet ' + (v.saglikli ? 'iyi' : 'kotu');
+    $('#tazelenme').textContent = 'tazelendi ' + saat(Date.now());
+    const uy = [];
+    if (v.kurulumHatasi) uy.push('Kurulum hatası (FCM reddediyor): ' + v.kurulumHatasi);
+    if (v.baskaSunucu) uy.push('Aynı veritabanında başka bir sunucu çalışıyor: ' + v.baskaSunucu + '. Eskisini kapat.');
+    if (!v.akisBagli) uy.push('Kuyruk akışı bağlı değil; kayıtlar düzenli taramayla işleniyor (gecikmeli).');
+    const u = $('#uyarilar');
+    u.hidden = !uy.length;
+    u.className = 'uyari' + (v.kurulumHatasi || v.baskaSunucu ? ' kotu' : '');
+    u.textContent = uy.join(' ');
+    bilgiCiz($('#sunucuBilgi'), [
+      ['Sürüm', v.surum], ['Kimlik', v.kimlik], ['Çalışma süresi', sure(v.calismaSuresiSn)],
+      ['Kuyruk akışı', v.akisBagli ? 'bağlı' : 'kopuk'],
+      ['Son tarama', v.sonBasariliTaramaSnOnce == null ? '—' : v.sonBasariliTaramaSnOnce + ' sn önce'],
+      ['Saat farkı', v.saatFarkiMs + ' ms'],
+      ['Kuyruk', (v.kuyrukBekleyen == null ? '—' : v.kuyrukBekleyen) + ' bekliyor · ' + v.isleniyor +
+                 ' işleniyor · ' + v.yenidenDenenecek + ' tekrar'],
+    ]);
+    const s = v.sayac || {};
+    sayacCiz($('#sayaclar'), [
+      ['alınan', s.alinan], ['gönderilen', s.gonderilen], ['başarısız', s.basarisiz, true],
+      ['ölü belirteç', s.olu_belirtec], ['bayat', s.eski], ['hız sınırı', s.hiz_siniri, true],
+      ['hatalı kayıt', s.hatali, true], ['YZ işi', s.yz],
+    ]);
+    gunlukEkle(v.gunluk || []);
+    if (Date.now() - yzZaman > 20000) yzTazele();
+  }
+
+  function gunlukEkle(satirlar) {
+    const ol = $('#gunluk');
+    const dipte = ol.scrollHeight - ol.scrollTop - ol.clientHeight < 30;
+    satirlar.forEach((s) => {
+      gunlukSon = Math.max(gunlukSon, s.n);
+      const li = el('li', s.seviye);
+      const t = el('time', '', saat(s.ts));
+      li.append(t, el('span', 'sv', s.seviye === 'WARNING' ? 'UYARI' : s.seviye === 'INFO' ? 'bilgi' : s.seviye),
+                el('span', 'm', s.metin));
+      ol.append(li);
+    });
+    while (ol.children.length > 400) ol.firstChild.remove();
+    if (dipte) ol.scrollTop = ol.scrollHeight;
+  }
+
+  async function yzTazele() {
+    yzZaman = Date.now();
+    let v;
+    try { v = await api('/kontrol/yz'); } catch (e) { return; }
+    const r = $('#yzRozet');
+    $('#yzKapali').hidden = !!v.acik;
+    $('#yzAcik').hidden = !v.acik;
+    if (!v.acik) {
+      r.textContent = /^hata/.test(v.durum || '') ? 'Hata' : 'Kapalı';
+      r.className = 'rozet ' + (/^hata/.test(v.durum || '') ? 'kotu' : '');
+      if (/^hata/.test(v.durum || '')) $('#yzKapali').textContent = 'YZ kapandı: ' + v.durum;
+      return;
+    }
+    const molada = !!v.duraklatildi;
+    r.textContent = v.durum !== 'açık' ? 'Kuruluyor' : molada ? 'Molada' : 'Açık';
+    r.className = 'rozet ' + (v.durum !== 'açık' ? 'uyari' : molada ? 'uyari' : 'iyi');
+    bilgiCiz($('#yzBilgi'), [
+      ['Hesap', '@' + v.kullanici + ' (' + v.ad + ')'], ['Model', v.model],
+      ['Son hata', v.sonHata || 'yok'],
+    ]);
+    const s = v.sayac || {};
+    sayacCiz($('#yzSayaclar'), [
+      ['sohbet', s.sohbet], ['akış', s.etiket], ['kural', s.kural], ['unut', s.unut],
+      ['benlik', s.benlik], ['atlanan', s.atlanan], ['sınır', s.sinir, true], ['hata', s.hata, true],
+    ]);
+    const d = $('#yzDuraklatBtn');
+    d.textContent = molada ? 'Sürdür' : 'Duraklat';
+    d.className = 'dugme' + (molada ? ' ana' : '');
+    d.dataset.molada = molada ? '1' : '';
+    const b = v.benlik || {};
+    $('#benlikMetin').textContent = b.metin || 'Henüz kendini tanımlamadı (ilk düşünme turunda yazacak).';
+    $('#benlikSurum').textContent = b.surum ? b.surum + '. sürüm · ' + tarih(b.guncelleme) : '';
+    const ul = $('#kurallar');
+    ul.replaceChildren();
+    if (!(v.kurallar || []).length) ul.append(el('li', 'bos', 'Kural yok.'));
+    (v.kurallar || []).forEach((k) => {
+      const li = el('li');
+      const sil = el('button', 'dugme hafif tehlike', 'Kaldır');
+      sil.addEventListener('click', () => yzEylem({ eylem: 'kural-sil', anahtar: k.anahtar }, sil));
+      li.append(el('span', '', k.kural), sil);
+      ul.append(li);
+    });
+  }
+
+  async function yzEylem(g, dugme) {
+    $('#yzHata').textContent = '';
+    if (dugme) dugme.disabled = true;
+    try { const v = await api('/kontrol/eylem', g); await yzTazele(); return v; }
+    catch (e) { if (e.message !== 'oturum') $('#yzHata').textContent = e.message; return null; }
+    finally { if (dugme) dugme.disabled = false; }
+  }
+
+  async function kullanicilariYukle() {
+    if (kullanicilarYuklendi) return;
+    try {
+      const v = await api('/kontrol/kullanicilar');
+      const s = $('#denemeKisi');
+      s.replaceChildren();
+      (v.kullanicilar || []).forEach((k) => {
+        const o = el('option', '', '@' + k.kullanici + (k.cihaz ? '' : ' (cihaz yok)'));
+        o.value = k.uid;
+        s.append(o);
+      });
+      kullanicilarYuklendi = true;
+    } catch (e) {}
+  }
+
+  function panoyuAc() {
+    ekran('pano');
+    tazele();
+    kullanicilariYukle();
+    if (!zamanlayici) zamanlayici = setInterval(tazele, 5000);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    $('#girisFormu').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      $('#girisHata').textContent = '';
+      try { await api('/kontrol/giris', { parola: $('#parola').value }); $('#parola').value = ''; panoyuAc(); }
+      catch (h) { if (h.message !== 'kapali') $('#girisHata').textContent = h.message; }
+    });
+    $('#cikisBtn').addEventListener('click', async () => {
+      try { await api('/kontrol/cikis', {}); } catch (e) {}
+      kullanicilarYuklendi = false;
+      ekran('giris');
+    });
+    $('#yalnizUyari').addEventListener('change', (e) => $('#gunluk').classList.toggle('suz', e.target.checked));
+    $('#yzDuraklatBtn').addEventListener('click', (e) =>
+      yzEylem({ eylem: e.currentTarget.dataset.molada ? 'yz-surdur' : 'yz-duraklat' }, e.currentTarget));
+    $('#benlikBtn').addEventListener('click', async (e) => {
+      const b = e.currentTarget; const eski = b.textContent;
+      b.textContent = 'Düşünüyor…';
+      const v = await yzEylem({ eylem: 'benlik' }, b);
+      b.textContent = eski;
+      if (v && !v.tamam) $('#yzHata').textContent = 'Yeni bir kimlik yazmadı (henüz kimseyi tanımıyor olabilir).';
+    });
+    $('#sinaFormu').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const kutu = $('#sinaYanit'); const d = e.submitter || e.target.querySelector('button');
+      kutu.hidden = false; kutu.textContent = 'Soruluyor…';
+      const v = await yzEylem({ eylem: 'yz-sina', soru: $('#sinaSoru').value }, d);
+      kutu.textContent = v ? v.yanit + '\n\n— ' + (v.sureMs / 1000).toFixed(1) + ' sn' : 'Yanıt alınamadı.';
+    });
+    $('#kuralFormu').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const m = $('#kuralMetin').value.trim();
+      if (!m) return;
+      if (await yzEylem({ eylem: 'kural-ekle', kural: m })) $('#kuralMetin').value = '';
+    });
+    $('#denemeFormu').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const ul = $('#denemeSonuc'); const d = e.target.querySelector('button');
+      ul.replaceChildren(el('li', 'bos', 'Gönderiliyor…'));
+      d.disabled = true;
+      try {
+        const v = await api('/kontrol/eylem', { eylem: 'deneme', uid: $('#denemeKisi').value, metin: $('#denemeMetin').value });
+        ul.replaceChildren();
+        if (v.not) ul.append(el('li', 'kotu', v.not));
+        (v.sonuclar || []).forEach((s) => {
+          const li = el('li', s.tamam ? 'iyi' : 'kotu');
+          li.append(el('span', '', s.tur + ' · ' + s.cihaz + (s.tamam ? ' — gönderildi' : ' — ' + s.hata)));
+          ul.append(li);
+        });
+      } catch (h) { ul.replaceChildren(el('li', 'kotu', h.message)); }
+      finally { d.disabled = false; }
+    });
+    api('/kontrol/veri?gunluk=0').then(() => panoyuAc()).catch(() => {});
+  });
+})();
+"""
