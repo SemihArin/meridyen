@@ -55,6 +55,9 @@ import yz as Y
 SURUM = '2.1'
 VARSAYILAN_DB = 'https://meridyen-830fb-default-rtdb.europe-west1.firebasedatabase.app'
 VARSAYILAN_PROJE = 'meridyen-830fb'
+# Ayar verilmemişse sunucunun yanındaki bu dosya kullanılır (kur.sh de aynı adı
+# kullanıyor). Dosya .gitignore'da: depoya ASLA girmez.
+VARSAYILAN_ANAHTAR_DOSYASI = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'servis-hesabi.json')
 NABIZ_YOLU = 'sistem/bildirimSunucusu'
 YZ_NABIZ_YOLU = 'yapay/nabiz'
 KAPSAMLAR = [
@@ -100,6 +103,12 @@ class Ayar:
             except ValueError as e:
                 cik('MERIDYEN_SERVIS_HESABI okunamadı (geçerli JSON değil): %s' % e)
         yol = ortam.get('MERIDYEN_SERVIS_HESABI_DOSYASI') or ortam.get('GOOGLE_APPLICATION_CREDENTIALS')
+        # Hiçbir ayar yoksa yanındaki servis-hesabi.json: paket açılıp düz
+        # `python3 sunucu.py` ile (kur.sh'siz, barındırma platformunda) çalışsın.
+        # Emülatörde ASLA: sınama süreçleri gerçek anahtarı almasın.
+        if not yol and not ortam.get('FIREBASE_DATABASE_EMULATOR_HOST') \
+                and os.path.isfile(VARSAYILAN_ANAHTAR_DOSYASI):
+            yol = VARSAYILAN_ANAHTAR_DOSYASI
         if yol:
             try:
                 with open(yol, encoding='utf-8') as f:

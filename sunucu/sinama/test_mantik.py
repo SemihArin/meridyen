@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import bildirim as B  # noqa: E402
+import sunucu as SUNUCU  # noqa: E402
 
 SIMDI = 1_800_000_000_000
 KAYIT = {'hedef': 'AYSE', 'gonderen': 'SEMIH', 'gonderenAd': 'Semih', 'tur': 'mesaj',
@@ -212,6 +213,37 @@ class SunucuSaati(unittest.TestCase):
         o.fark_ms = 5000.0
         o.capa = None
         self.assertLess(abs(S.Sunucu.sunucu_simdi(o) - (time.time() * 1000 + 5000)), 1000)
+
+
+class VarsayilanAnahtar(unittest.TestCase):
+    """Ayar yoksa yanındaki servis-hesabi.json; emülatörde asla."""
+
+    def setUp(self):
+        import tempfile
+        self.dizin = tempfile.mkdtemp()
+        self.dosya = os.path.join(self.dizin, 'servis-hesabi.json')
+        with open(self.dosya, 'w') as f:
+            f.write('{"type": "service_account", "project_id": "p-dosya"}')
+        self.eski = SUNUCU.VARSAYILAN_ANAHTAR_DOSYASI
+        SUNUCU.VARSAYILAN_ANAHTAR_DOSYASI = self.dosya
+
+    def tearDown(self):
+        SUNUCU.VARSAYILAN_ANAHTAR_DOSYASI = self.eski
+
+    def test_ayar_yoksa_yanindaki_dosya(self):
+        self.assertEqual(SUNUCU.Ayar({}).servis_hesabi['project_id'], 'p-dosya')
+        self.assertEqual(SUNUCU.Ayar({}).proje, 'p-dosya')
+
+    def test_emulatorde_alinmiyor(self):
+        self.assertIsNone(SUNUCU.Ayar({'FIREBASE_DATABASE_EMULATOR_HOST': '127.0.0.1:9000'}).servis_hesabi)
+
+    def test_ayar_varsa_ayar_kazanir(self):
+        self.assertEqual(SUNUCU.Ayar({'MERIDYEN_SERVIS_HESABI': '{"project_id": "p-ortam"}'}).servis_hesabi,
+                         {'project_id': 'p-ortam'})
+
+    def test_dosya_yoksa_yok(self):
+        os.remove(self.dosya)
+        self.assertIsNone(SUNUCU.Ayar({}).servis_hesabi)
 
 if __name__ == '__main__':
     unittest.main(verbosity=1)
