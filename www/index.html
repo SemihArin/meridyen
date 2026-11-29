@@ -8152,6 +8152,11 @@ function kanaliDurdur(){
      taşıyordu. */
   oyunDinleyicileriKapat();
   oyunSkor = {}; oyunEnIyi = {};
+  /* Çıkartma kütüphanesi de kendi defterinde: sökülmeyince oturum kapanırken
+     "cikartmalar okunamadı: permission_denied" düşüyor, önceki hesabın
+     çıkartmaları da bellekte kalıyordu. */
+  if (cikartmaCoz) { try { cikartmaCoz(); } catch (e) {} cikartmaCoz = null; }
+  cikartmaKutuphanesi = []; cikartmaYuklendi = false; cikartmaHatasi = null;
   kisilerIlkYukleme = true;
   // akış durumunu da sıfırla; yoksa yeniden giriş yapıldığında akisBagli
   // hâlâ true kaldığı için dinleyiciler bir daha kurulmuyordu.
@@ -12070,6 +12075,11 @@ function kaynakYaz(url){
   if (!aktifSohbet) return bildir('Önce bir kişi seç.');
   const c = baglantiCozumle(url);
   if (!c) return bildir('Önce bir bağlantı yapıştır.');
+  /* Kuralın (izle/$sid/kaynak/kimlik) reddettiği şemalar. Eskiden istemci
+     bunları da yazmayı deniyordu: yazma reddedilip "kurallar eksik"
+     deniyor, ama geçmişe kayıt düşüyor ve karşı tarafa "bir yayın açtı"
+     bildirimi gidiyordu. */
+  if (/^ *(javascript|data|vbscript|file):/i.test(c.kimlik)) return bildir('Bu bağlantı açılamaz.');
   const kaynak = { tur: c.tur, kimlik: c.kimlik };
   if (c.liste) kaynak.liste = c.liste;
   if (c.kip) kaynak.kip = c.kip;
@@ -14884,6 +14894,11 @@ async function aramaBaslat(tur){
 function aramaAkisiniDinle(){
   const kok = db.ref('aramalar/' + aramaSid);
   const dinlemeBasi = Date.now();
+  /* Düğümün altına ICE adayları da yazıldığı için cevap gelir gelmez art
+     arda birkaç "value" olayı geliyor. currentRemoteDescription ancak ilk
+     setRemoteDescription BİTİNCE doluyor; arada gelen olay aynı cevabı
+     ikinci kez uygulayıp "wrong state: stable" hatası düşürüyordu. */
+  let cevapUygulaniyor = false;
   aramaDinle(kok, 'value', async (s) => {
     const veri = s.val();
     if (!veri) {
@@ -14919,8 +14934,11 @@ function aramaAkisiniDinle(){
          arayanın ilk kopmasında siliyordu. */
       if (aramaRolu === 'arayan' && aramaHedef) db.ref('cagri/' + aramaHedef).onDisconnect().cancel().catch(() => {});
     }
-    if (aramaRolu === 'arayan' && veri.cevap && pc && !pc.currentRemoteDescription) {
-      try { await pc.setRemoteDescription(new RTCSessionDescription(veri.cevap)); } catch (e) { console.error(e); }
+    if (aramaRolu === 'arayan' && veri.cevap && pc && !pc.currentRemoteDescription && !cevapUygulaniyor) {
+      cevapUygulaniyor = true;
+      try { await pc.setRemoteDescription(new RTCSessionDescription(veri.cevap)); }
+      catch (e) { console.error(e); }
+      finally { cevapUygulaniyor = false; }
     }
   });
   aramaDinle(kok.child('hal/' + aramaHedef), 'value', (s) => {
@@ -15734,7 +15752,11 @@ async function hkGoster(){
   const h = hkListe[hkNo];
   if (!h) return hikayeSonraki();
   hkCubuklariCiz();
-  $('#hkZaman').textContent = kisaZaman(h.ts) + ' ' + saat(h.ts);
+  $('#hkZaman').textContent = gunVeSaat(h.ts);
+  /* Kendi hikayende izleyen sayısı yalnız göz düğmesine dokununca
+     okunuyordu: açılışta hep "0", sonraki hikayede öncekinin sayısı
+     görünüyordu. */
+  if (h.uid === ben.uid) { $('#hkIzleyenSayi').textContent = '0'; hikayeIzleyenSayisiTazele(); }
 
   const yazi = $('#hkYazi');
   if (h.metin) {
@@ -15851,7 +15873,10 @@ function hikayeIzleyenSayisiTazele(){
   const h = hkListe[hkNo];
   if (!h || !ben || h.uid !== ben.uid) return;
   db.ref('hikayeIzlendi/' + ben.uid + '/' + h.id).get()
-    .then(s => { $('#hkIzleyenSayi').textContent = Object.keys(s.val() || {}).length; })
+    .then(s => {
+      if (hkListe[hkNo] !== h) return;   // bu arada başka hikayeye geçildi
+      $('#hkIzleyenSayi').textContent = Object.keys(s.val() || {}).length;
+    })
     .catch(() => {});
 }
 
@@ -16552,13 +16577,13 @@ function ynGunlukCiz(gunluk, profiller){
     ic.className = 'yn-gunluk-ic';
     // En fazla 6 deneme saati gösteriliyor; gerisi sayıda zaten var.
     const saatler = x.denemeler.slice(0, 6)
-      .map(d => kisaZaman(d.ts) + ' ' + saat(d.ts)).join(' · ');
+      .map(d => gunVeSaat(d.ts)).join(' · ');
     ic.innerHTML = '<b>' + kacir(ad) + '</b>' +
       '<span>' + kacir(cihazOzeti(son.cihaz)) + '</span>' +
       '<span class="yn-gunluk-zaman">' + kacir(saatler) +
       (x.denemeler.length > 6 ? ' · +' + (x.denemeler.length - 6) : '') + '</span>' +
       (x.denemeler.length > 1
-        ? '<span>ilk deneme: ' + kacir(kisaZaman(ilk.ts) + ' ' + saat(ilk.ts)) + '</span>' : '');
+        ? '<span>ilk deneme: ' + kacir(gunVeSaat(ilk.ts)) + '</span>' : '');
     const sayi = document.createElement('span');
     sayi.className = 'yn-gunluk-sayi';
     sayi.textContent = x.denemeler.length;
@@ -18312,6 +18337,12 @@ function boyutYaz(b){
   if (b < 1024 * 1024) return (b / 1024).toFixed(0) + ' KB';
   return (b / 1024 / 1024).toFixed(1) + ' MB';
 }
+/* "dün 10:21" gibi gün + saat. Bugünse kisaZaman zaten saati döndürüyor;
+   eskiden ikisi yan yana yazılıp "10:21 10:21" çıkıyordu. */
+function gunVeSaat(ts){
+  const gun = kisaZaman(ts), sa = saat(ts);
+  return gun === sa ? sa : gun + ' ' + sa;
+}
 function kisaZaman(ts){
   if (!ts) return '';
   const d = new Date(ts), simdi = new Date();
@@ -18446,6 +18477,7 @@ function mesajMenuAc(id, kutuEl){
       if (!confirm('Mesaj silinsin mi?')) return;
       const sid = aktifSohbet.sid;
       db.ref('sohbetler/' + sid + '/mesajlar/' + id).remove();
+      sonOzetiTazele(aktifSohbet, id, 'Mesaj silindi');
       db.ref('tepkiler/' + sid + '/' + id).remove();
       /* Yıldız kaydı da gitsin: kalıyordu ve "Yıldızlı mesajlar" sayacı
          olmayan mesajları saymaya devam ediyordu. */
@@ -19186,10 +19218,27 @@ async function duzenlemeyiKaydet(metin){
     if (!anlik.exists()) { duzenlemeyiBirak(); return bildir('Bu mesaj artık yok.'); }
     await db.ref('sohbetler/' + sid + '/mesajlar/' + d.id)
       .update({ metin, duzenlendi: Date.now() });
+    sonOzetiTazele(aktifSohbet, d.id, ozetle({ metin }).slice(0, 60));
     duzenlemeyiBirak();
   } catch (e) { bildir('Düzenlenemedi.'); }
 }
 $('#duzenleIptal').addEventListener('click', duzenlemeyiBirak);
+
+/* Sohbet listesindeki önizleme (kisiler/…/sonMesaj) son mesajın metnini
+   taşıyor. O mesaj düzenlenince ya da silinince önizleme eski/silinmiş metni
+   iki tarafta da göstermeye devam ediyordu. Yalnız önizleme HÂLÂ bu mesajı
+   gösteriyorsa (sonMid) metnini değiştiriyoruz; sonTs'e dokunmuyoruz ki
+   karşı tarafta yeni mesaj bildirimi doğmasın. */
+function sonOzetiTazele(hedef, mid, sonMesaj){
+  if (!hedef || !hedef.uid || !ben) return;
+  const benim = db.ref('kisiler/' + ben.uid + '/' + hedef.uid);
+  benim.once('value').then((s) => {
+    const v = s.val();
+    if (!v || v.sonMid !== mid) return;
+    benim.update({ sonMesaj }).catch(() => {});
+    db.ref('kisiler/' + hedef.uid + '/' + ben.uid).update({ sonMesaj }).catch(() => {});
+  }).catch(() => {});
+}
 
 /* ================= YILDIZLI MESAJLAR =================
    Yıldızlar ortaktır: ikiniz de aynı listeyi görürsünüz. Kayıt yalnızca
@@ -19344,6 +19393,11 @@ function kaybolanSupur(){
     db.ref('tepkiler/' + kaybolanSid + '/' + m.id).remove().catch(() => {});
     db.ref('yildiz/' + kaybolanSid + '/' + m.id).remove().catch(() => {});
     if (m.medyaId && m.tip !== 'cikartma') medyaSil(m.medyaId).catch(() => {});
+    /* Kaybolan mesajın metni sohbet listesi önizlemesinde kalmasın. Kurallar
+       önizlemeyi yalnız son mesajı gönderene değiştirtiyor: kendi mesajım. */
+    if (m.uid === ben.uid && aktifSohbet && aktifSohbet.sid === kaybolanSid) {
+      sonOzetiTazele(aktifSohbet, m.id, 'Mesaj kayboldu');
+    }
   });
 }
 $('#keKaybolan').addEventListener('change', (e) => {

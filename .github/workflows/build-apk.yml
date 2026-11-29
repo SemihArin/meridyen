@@ -167,6 +167,13 @@ jobs:
       - name: Arama kopma davranışını sına
         run: python3 scripts/test_arama_kopma.py
 
+      # Hata ayıklama turunda tarayıcıda yeniden üretilen hatalar: silinen/
+      # kaybolan mesajın önizlemede kalması, hikaye izleyen sayısı, izle'de
+      # javascript: bağlantısı, cevabın iki kez uygulanması, çıkışta kalan
+      # çıkartma dinleyicisi, saatin iki kez yazılması.
+      - name: Hata turu düzeltmelerini sına
+        run: python3 scripts/test_hata_turu.py
+
       # İşleyici süreci (WebView renderer) ÖLÜMÜ: Android bellek sıkışınca
       # uygulamayı öldürmeden yalnız onu öldürebiliyor. Capacitor'un bu olaya
       # öntanımlı karşılığı "ilgilenmiyorum" ve bunun Android'deki anlamı
