@@ -44,9 +44,11 @@ def satir(ad):
     return html[bas:html.index("\n", bas)]
 
 
-ADLAR = ("dosyaOku", "gorselMi", "heicMi", "gorselHatasi", "dosyaHataMetni",
-         "resmeYukle", "gorselCoz", "gorselSikistir")
-KOD = "\n".join([satir("GORSEL_UZANTI"), satir("gorselCozumKes"), islevler(*ADLAR)])
+ADLAR = ("dosyaOku", "gorselMi", "videoMu", "heicMi", "gorselHatasi", "dosyaHataMetni",
+         "paylasimHataMetni", "resmeYukle", "gorselCozumBirak", "gorselCoz", "gorselSikistir")
+KOD = "\n".join([satir("GORSEL_UZANTI"), satir("gorselCozumKes"), satir("GORSEL_TUTMA_MS"), islevler(*ADLAR)])
+# Node bölümünde tutma süresi kısaltılıyor (sayaç sınaması saniyeler sürmesin)
+KOD_HIZLI = KOD.replace(satir("GORSEL_TUTMA_MS"), "const GORSEL_TUTMA_MS = 60;")
 
 basarisiz = 0
 
@@ -68,7 +70,10 @@ function ortam(o) {
   const say = { bitmap: 0, img: 0, yerli: 0, oku: 0 };
   const T = {
     say,
-    createImageBitmap: async () => { say.bitmap++; if (o.bitmap) return { width: 4000, height: 3000 }; throw new Error('InvalidStateError'); },
+    createImageBitmap: async () => { say.bitmap++;
+      if (o.gecikme) await new Promise(z => setTimeout(z, o.gecikme));
+      if (o.bitmap) { const b = { width: 4000, height: 3000, kapali: false, close() { b.kapali = true; say.kapat = (say.kapat || 0) + 1; } }; return b; }
+      throw new Error('InvalidStateError'); },
     URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} },
     Image: function () {
       const i = this; i.naturalWidth = 0;
@@ -87,13 +92,14 @@ function ortam(o) {
       r.abort = () => {};
     },
     window: {},
-    document: { createElement: () => ({ getContext: () => ({ drawImage: () => {} }), toDataURL: () => 'data:image/jpeg;base64,' + 'A'.repeat(100) }) },
+    navigator: { onLine: true },
+    document: { createElement: () => ({ getContext: () => ({ drawImage: (g) => { if (g && g.kapali) say.kapaliCizim = (say.kapaliCizim || 0) + 1; } }), toDataURL: () => 'data:image/jpeg;base64,' + 'A'.repeat(100) }) },
     setTimeout, clearTimeout, Promise, Error, WeakMap, Math, String,
   };
   if (o.yerli !== undefined) T.window.MeridyenKopru = { gorselJpegVar: true,
     gorselJpeg: async (b64) => { say.yerli++; T.son64 = b64; return o.yerli; } };
   const ad = Object.keys(T).filter(k => k !== 'say');
-  const f = new Function(...ad, KOD + '\nreturn { gorselMi, heicMi, gorselCoz, gorselSikistir, dosyaHataMetni };');
+  const f = new Function(...ad, KOD + '\nreturn { gorselMi, videoMu, heicMi, gorselCoz, gorselSikistir, dosyaHataMetni, paylasimHataMetni };');
   return Object.assign(f(...ad.map(k => T[k])), { T });
 }
 (async () => {
@@ -129,9 +135,21 @@ function ortam(o) {
   let e6 = ortam({ bitmap: false, img: false, yerli: 'x', okumaHatasi: true });
   const d6 = D('bulut.heic', '');
   try { await e6.gorselCoz(d6); } catch (e) { sonuc.erisim = e6.dosyaHataMetni(e, d6); }
+  /* Yavaş çözme (tutma süresinden uzun): görsel kullanılmadan kapatılmamalı */
+  let e7 = ortam({ bitmap: true, gecikme: 200 });
+  const d7 = D('yavas.jpg', 'image/jpeg');
+  await Promise.all([e7.gorselSikistir(d7, 1400, 800 * 1024), e7.gorselSikistir(d7, 480, 60 * 1024)]);
+  sonuc.yavas = { bitmap: e7.T.say.bitmap, kapaliCizim: e7.T.say.kapaliCizim || 0 };
+  await new Promise(z => setTimeout(z, 200));
+  sonuc.birakildi = e7.T.say.kapat || 0;
+  await e7.gorselSikistir(d7, 600, 90 * 1024);
+  sonuc.yenidenCozuldu = e7.T.say.bitmap;
+  sonuc.video = [m.videoMu(D('VID_1.mp4', '')), m.videoMu(D('a.mov', 'video/quicktime')), m.videoMu(D('a.jpg', 'image/jpeg'))];
+  sonuc.izin = m.paylasimHataMetni({ code: 'PERMISSION_DENIED', message: 'x' }, 'Gönderi');
+  sonuc.ag = m.paylasimHataMetni(new Error('medya sunucusu yanıt vermedi'), 'Hikaye');
   process.stdout.write(JSON.stringify(sonuc));
 })().catch(e => { process.stdout.write(JSON.stringify({ hata: String(e && e.stack || e) })); });
-""" % json.dumps(KOD)
+""" % json.dumps(KOD_HIZLI)
 
 print("Bölüm 1 — çözme zinciri ve hata metinleri (Node)")
 cikti = subprocess.run(["node", "-"], input=NODE, capture_output=True, text=True, timeout=60)
@@ -159,9 +177,18 @@ denetle("HEIC düşünce HEIC'e özgü metin", "HEIC" in s.get("heic", "") and "
 denetle("hata önbellekte kalmıyor (yeniden deneme yeniden çözüyor)", s["hataOnbellekte"] == 2, str(s["hataOnbellekte"]))
 denetle("HEIC olmayan bozuk görsel genel metin", "açılamadı" in s.get("genel", "") and "HEIC" not in s.get("genel", ""), s.get("genel"))
 denetle("erişim reddi 'cihaza indir' metni", "erişim vermedi" in s.get("erisim", ""), s.get("erisim"))
+denetle("yavaş çözmede iki istek tek çözme", s["yavas"]["bitmap"] == 1, str(s["yavas"]))
+denetle("yavaş çözmede görsel kullanılmadan kapatılmıyor", s["yavas"]["kapaliCizim"] == 0, str(s["yavas"]))
+denetle("süre dolunca görsel bırakılıyor (close)", s["birakildi"] == 1, str(s["birakildi"]))
+denetle("bırakıldıktan sonra yeniden çözülüyor", s["yenidenCozuldu"] == 2, str(s["yenidenCozuldu"]))
+denetle("türsüz .mp4 video sayılıyor", s["video"] == [True, True, False], str(s["video"]))
+denetle("izin reddi metni", "izin vermedi" in s["izin"] and s["izin"].startswith("Gönderi"), s["izin"])
+denetle("diğer hatada gerçek sebep", "medya sunucusu yanıt vermedi" in s["ag"] and s["ag"].startswith("Hikaye"), s["ag"])
 
 # Paylaşım yerleri: "Dosya okunamadı." sabit metni kalmadı, hepsi gorselMi'yi kullanıyor
 denetle("sabit 'Dosya okunamadı.' metni kalmadı", "bildir('Dosya okunamadı.')" not in html)
+denetle("sabit 'Paylaşılamadı.' metni kalmadı", "'Paylaşılamadı.'" not in html and "'Hikaye paylaşılamadı.'" not in html)
+denetle("video dalları videoMu kullanıyor", html.count("videoMu(dosya)") >= 3)
 denetle("görsel dallarında dosya.type.startsWith('image/') kalmadı",
         "} else if (dosya.type.startsWith('image/'))" not in html and "if (dosya.type.startsWith('image/')) {" not in html)
 denetle("gorselMi akış + hikaye + sohbette kullanılıyor", html.count("gorselMi(dosya)") >= 3)

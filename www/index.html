@@ -7628,7 +7628,13 @@ function girisAc(kayitla){
   perde.classList.add('acik');
   perdeKlavyeIzle(true);
   kilitGuncelle();
-  setTimeout(() => $('#fKullanici').focus(), 60);
+  /* Odak zaten formdaysa (kullanıcı ya da şifre yöneticisi parola alanına
+     geçtiyse) geri çekme: yazılan parola kullanıcı adı alanına düşüyordu. */
+  setTimeout(() => {
+    const a = document.activeElement;
+    if (a && perde.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    $('#fKullanici').focus();
+  }, 60);
 }
 function girisKapat(){
   perde.classList.remove('acik');
@@ -13503,7 +13509,7 @@ $('#paylasDosya').addEventListener('change', async (e) => {
   if (!dosya) return;
   yuklemeGoster(true);
   try {
-    if (dosya.type.startsWith('video/') || /\.(mov|m4v|3gp|mkv|avi|webm)$/i.test(dosya.name)) {
+    if (videoMu(dosya)) {
       if (!boyutSinirTamam(dosya) || !buyukDosyaOnayi(dosya)) return;
       const hazir = await videoHazirla(dosya);
       if (!hazir) return;
@@ -13596,7 +13602,8 @@ $('#paylasBtn').addEventListener('click', async () => {
        kapatıyordu. */
     if (ekranYigini[ekranYigini.length - 1] === 'paylas') { gezGeri(); sayfaSec('akis'); }
   } catch (e) {
-    bildir(e.code === 'PERMISSION_DENIED' ? 'Kurallar eksik: akis düğümü yok.' : 'Paylaşılamadı.');
+    console.error(e);
+    bildir(paylasimHataMetni(e, 'Gönderi'), 7000);
   } finally {
     paylasGonderiliyor = false;
     paylasDurumu();
@@ -15864,9 +15871,14 @@ function hikayeOnceki(){
 /* Görüldü işareti hem bu cihazda (halka sönsün) hem veritabanında
    (sahibi kimlerin izlediğini görsün) tutuluyor. */
 function hikayeIzlendiYaz(h){
-  hikayeGoruldu[h.uid + ':' + h.id] = true;
+  const anahtar = h.uid + ':' + h.id;
+  /* Kural ilk izlemeden sonra üzerine yazmayı reddediyor (izlenme saati
+     değişmesin): yeniden izlemede yazmak yalnız permission_denied uyarısı
+     üretiyordu. */
+  const once = !!hikayeGoruldu[anahtar];
+  hikayeGoruldu[anahtar] = true;
   hikayeGorulenYaz();
-  if (!db || !ben || h.uid === ben.uid) return;
+  if (once || !db || !ben || h.uid === ben.uid) return;
   db.ref('hikayeIzlendi/' + h.uid + '/' + h.id + '/' + ben.uid)
     .set(firebase.database.ServerValue.TIMESTAMP).catch(() => {});
 }
@@ -16021,7 +16033,7 @@ async function hikayeDosyaSec(dosya){
   if (!dosya) return;
   yuklemeGoster(true);
   try {
-    if (dosya.type.startsWith('video/') || /\.(mov|m4v|3gp|mkv|avi|webm)$/i.test(dosya.name)) {
+    if (videoMu(dosya)) {
       if (!boyutSinirTamam(dosya) || !buyukDosyaOnayi(dosya)) return;
       const hazir = await videoHazirla(dosya);
       if (!hazir) return;
@@ -16145,8 +16157,8 @@ async function hikayePaylas(){
     hikayeFormuTemizle();
     if (ekranYigini[ekranYigini.length - 1] === 'hikayeOlustur') gezGeri();
   } catch (e) {
-    bildir(e && e.code === 'PERMISSION_DENIED'
-      ? 'Kurallar eksik: hikaye düğümü yok.' : 'Hikaye paylaşılamadı.');
+    console.error(e);
+    bildir(paylasimHataMetni(e, 'Hikaye'), 7000);
   } finally {
     hikayePaylasiliyor = false;
     btn.disabled = !hikayeEk;
@@ -20032,7 +20044,7 @@ async function ekleriAl(liste){
         const tam = await gorselSikistir(dosya, 1600, GORSEL_MAKS_BAYT);
         const kucuk = await gorselSikistir(dosya, 420, 60 * 1024);
         ekler.push({ gorsel: true, tam, kucuk, ad: dosya.name, boyut: dosya.size });
-      } else if (dosya.type.startsWith('video/') || /\.(mov|m4v|3gp|mkv|avi|webm)$/i.test(dosya.name)) {
+      } else if (videoMu(dosya)) {
         if (!boyutSinirTamam(dosya) || !buyukDosyaOnayi(dosya)) continue;
         const hazir = await videoHazirla(dosya);
         if (hazir) ekler.push(hazir);
@@ -22137,6 +22149,11 @@ function gorselMi(dosya){
   /* Bazı galeri seçicileri HEIC'i türsüz ya da octet-stream diye veriyor. */
   return (!dosya.type || dosya.type === 'application/octet-stream') && GORSEL_UZANTI.test(dosya.name || '');
 }
+function videoMu(dosya){
+  if (!dosya) return false;
+  if (dosya.type && dosya.type.startsWith('video/')) return true;
+  return /\.(mp4|mov|m4v|3gp|3g2|mkv|avi|webm)$/i.test(dosya.name || '');
+}
 function heicMi(dosya){
   return /image\/hei[cf]/i.test((dosya && dosya.type) || '') || /\.hei[cf]$/i.test((dosya && dosya.name) || '');
 }
@@ -22146,6 +22163,15 @@ function gorselHatasi(dosya, neden){
     ? 'Bu fotoğraf HEIC biçiminde ve bu cihazda açılamadı. Kamera ayarlarından "Yüksek verimli fotoğraf"ı kapatıp yeniden dene ya da fotoğrafı JPEG olarak paylaş.'
     : 'Bu görsel açılamadı (bozuk ya da desteklenmeyen bir biçim olabilir).';
   return e;
+}
+/* Gönderme (yükleme + kayıt) düşünce: sebebi söyle. Eskiden izin reddi
+   dışındaki her şey "Paylaşılamadı." diye yutuluyordu. */
+function paylasimHataMetni(e, ne){
+  if (e && e.code === 'PERMISSION_DENIED') {
+    return ne + ' paylaşılamadı: sunucu izin vermedi (kurallar güncel olmayabilir ya da oturum düşmüş olabilir).';
+  }
+  const m = String((e && (e.message || e.code)) || '').replace(/^Error:\s*/, '').slice(0, 140);
+  return ne + ' paylaşılamadı' + (m ? ': ' + m : '.') + (navigator.onLine === false ? ' İnternet bağlantısı yok.' : '');
 }
 /* Kullanıcıya gösterilecek metin: dosya erişimi reddi, çözülemeyen görsel… */
 function dosyaHataMetni(e, dosya){
@@ -22167,8 +22193,24 @@ function resmeYukle(adres){
 }
 /* Aynı dosya üst üste (tam + küçük) sıkıştırılıyor: bir kez çöz. */
 const gorselCozumKes = new WeakMap();
+/* Tam + küçük boyut art arda isteniyor; çözülmüş görsel ancak o kadar
+   tutuluyor. Sohbete birkaç büyük fotoğraf birden eklenince her biri
+   (4000×3000 ≈ 48 MB) döngü bitene kadar bellekte kalıyordu. */
+const GORSEL_TUTMA_MS = 3000;
+function gorselCozumBirak(dosya){
+  const k = gorselCozumKes.get(dosya);
+  if (!k) return;
+  gorselCozumKes.delete(dosya);
+  k.soz.then((g) => { try { if (g && typeof g.close === 'function') g.close(); } catch (e) {} }, () => {});
+}
 function gorselCoz(dosya){
-  if (gorselCozumKes.has(dosya)) return gorselCozumKes.get(dosya);
+  const eski = gorselCozumKes.get(dosya);
+  if (eski) {
+    /* Sayaç yalnız çözme bittikten sonra işliyor: uzun süren bir çözme
+       (Android'de büyük HEIC) bitmeden görsel kapatılmasın. */
+    if (eski.zaman) { clearTimeout(eski.zaman); eski.zaman = setTimeout(() => gorselCozumBirak(dosya), GORSEL_TUTMA_MS); }
+    return eski.soz;
+  }
   const soz = (async () => {
     if (typeof createImageBitmap === 'function') {
       try { return await createImageBitmap(dosya, { imageOrientation: 'from-image' }); } catch (e) {}
@@ -22190,8 +22232,11 @@ function gorselCoz(dosya){
     }
     throw gorselHatasi(dosya);
   })();
-  gorselCozumKes.set(dosya, soz);
-  soz.catch(() => gorselCozumKes.delete(dosya));
+  const kayit = { soz, zaman: null };
+  gorselCozumKes.set(dosya, kayit);
+  soz.then(() => {
+    if (gorselCozumKes.get(dosya) === kayit) kayit.zaman = setTimeout(() => gorselCozumBirak(dosya), GORSEL_TUTMA_MS);
+  }, () => { if (gorselCozumKes.get(dosya) === kayit) gorselCozumKes.delete(dosya); });
   return soz;
 }
 
