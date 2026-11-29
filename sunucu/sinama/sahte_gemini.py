@@ -1,0 +1,88 @@
+"""Sahte Gemini generateContent sunucusu — yalnız sınama için.
+
+Son kullanıcı mesajındaki sözcük yanıtı belirliyor:
+  GECICI503   aynı metinle ilk 2 istek 503, sonra başarı
+  KALICI403   hep 403 (anahtar geçersiz)
+  DUZMETIN    JSON olmayan düz metin döner
+  YAVAS       yanıt 2,5 sn gecikir
+  not: <x>    "notlar": [<x>]
+  (diğer)     {"yanit": "Yanıt: <son satır>", "notlar": [], "kisi": {...}}
+Benlik isteği (sistem metninde "kimlik metnini yeniden yazacaksın"): {"metin": ...}
+Her isteği (anahtar, model, sistem, içerik) saklar.
+"""
+import json
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class SahteGemini:
+    def __init__(self):
+        self.kilit = threading.Lock()
+        self.istekler = []
+        self._sayac = {}
+        sahte = self
+
+        class Isleyici(BaseHTTPRequestHandler):
+            def do_POST(self):
+                govde = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
+                kod, yanit = sahte._karar(self.path, self.headers.get('x-goog-api-key'), govde)
+                veri = json.dumps(yanit, ensure_ascii=False).encode()
+                self.send_response(kod)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(veri)))
+                self.end_headers()
+                self.wfile.write(veri)
+
+            def log_message(self, *a):
+                pass
+
+        self.http = ThreadingHTTPServer(('127.0.0.1', 0), Isleyici)
+        self.port = self.http.server_address[1]
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def _metin(t):
+        return 200, {'candidates': [{'content': {'role': 'model', 'parts': [{'text': t}]},
+                                     'finishReason': 'STOP'}]}
+
+    def _karar(self, yol, anahtar, govde):
+        sistem = govde['systemInstruction']['parts'][0]['text']
+        icerik = govde['contents']
+        son = icerik[-1]['parts'][0]['text'] if icerik else ''
+        with self.kilit:
+            self.istekler.append({'yol': yol, 'anahtar': anahtar, 'sistem': sistem, 'icerik': icerik,
+                                  'ayar': govde.get('generationConfig')})
+            n = self._sayac[son] = self._sayac.get(son, 0) + 1
+        if 'YAVAS' in son:
+            time.sleep(2.5)
+        if 'kimlik metnini yeniden yazacaksın' in sistem:
+            return self._metin(json.dumps({'metin': 'Ben Meridyen; sınamada kendimi yeniden yazdım, '
+                                                    'insanları dinlemeyi seviyorum.'}, ensure_ascii=False))
+        if 'GECICI503' in son and n <= 2:
+            return 503, {'error': {'code': 503, 'status': 'UNAVAILABLE', 'message': 'overloaded'}}
+        if 'KALICI403' in son:
+            return 403, {'error': {'code': 403, 'status': 'PERMISSION_DENIED', 'message': 'API key not valid'}}
+        if 'DUZMETIN' in son:
+            return self._metin('Düz bir yanıt, JSON değil.')
+        notlar = []
+        m = re.search(r'not:\s*(.+)', son)
+        if m:
+            notlar = [m.group(1).strip()]
+        satir = son.strip().splitlines()[-1] if son.strip() else ''
+        return self._metin('```json\n' + json.dumps({
+            'yanit': 'Yanıt: ' + satir, 'notlar': notlar,
+            'kisi': {'ozet': 'Sınama kullanıcısı', 'uslup': 'samimi'}}, ensure_ascii=False) + '\n```')
+
+    def kopya(self):
+        with self.kilit:
+            return list(self.istekler)
+
+    def sifirla(self):
+        with self.kilit:
+            self.istekler.clear()
+            self._sayac.clear()
+
+    def kapat(self):
+        self.http.shutdown()

@@ -207,6 +207,10 @@ jobs:
           # Erişim belirteci saf Python ile imzalanıyor: imza OpenSSL'e karşı
           "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_erisim.py
           "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_uctan_uca.py
+          # Meridyen YZ (aynı süreçte): saf mantık + gerçek sunucu, emülatör,
+          # sahte Gemini/FCM — her mesaja tek yanıt, hafıza, kural, akış, benlik
+          "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_yz.py
+          "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_yz_uctan_uca.py
           # Kurulum betiği: geçici kopyada, etkileşimsiz (Linux + Termux benzetimi)
           python3 sunucu/sinama/test_kur.py
 

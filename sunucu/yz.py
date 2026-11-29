@@ -1,0 +1,801 @@
+"""Meridyen YZ — bildirim sunucusunun içinde çalışan yapay zekâ.
+
+NE YAPAR:
+  - SOHBET: biri `@meridyen` hesabına mesaj yazınca istemci, her mesajda olduğu
+    gibi `bildirimKuyrugu`na bir kayıt bırakıyor. Hedef YZ'nin hesabıysa
+    bildirim sunucusu kaydı FCM'e değil buraya veriyor: son mesajları okuyup
+    Gemini'den yanıt alıyor, yanıtı sohbete yazıyor ve karşı tarafa normal bir
+    mesaj bildirimi düşüyor (aynı kuyruk, aynı FCM yolu).
+  - AKIŞ: bir gönderide ya da yorumda `@meridyen` etiketlenince istemci YZ'nin
+    `bildirimler/` kutusuna yazıyor. Sunucu bu kutuyu tarayıp gönderiye yorum
+    olarak yanıt veriyor, etiketleyene bildirim bırakıyor.
+  - HAFIZA: her konuşmadan kişi hakkında kalıcı notlar (`yapay/hafiza/<uid>`)
+    ve kısa bir kişi modeli (`yapay/kisi/<uid>`: özet + üslup) çıkarıyor;
+    sonraki konuşmalarda bunları bağlam olarak kullanıyor. Kullanıcı notlarını
+    uygulamadan görüp silebiliyor; "/unut" yazınca hepsi siliniyor.
+  - BENLİK: belirli aralıkla kendi kimlik metnini (`yapay/benlik/metin`)
+    yeniden yazıyor. Yöneticinin sohbette "kural: …" diye verdiği cümleler
+    MUTLAK KURAL olarak `yapay/benlik/kurallar` altına giriyor ve her yanıtta
+    uygulanıyor; yönetici panelinden kaldırılabiliyor.
+
+TEKRARA KARŞI: her iş (mesaj ya da etiket) önce `yapay/islenen/<anahtar>`
+üzerinde kira ile sahipleniliyor (koşullu yazma). Yanıt, okundu damgası,
+notlar, karşı tarafın bildirimi ve "işlendi" işareti TEK bir çok yollu
+PATCH ile yazılıyor: yarıda kalırsa hiçbiri yazılmamış oluyor, ikinci kez
+denenince ikinci yanıt çıkmıyor.
+
+GİZLİLİK: YZ yalnız KENDİSİYLE olan sohbetleri ve etiketlendiği gönderileri
+görüyor; bu metinler yanıt üretmek için Gemini'ye gidiyor. Günlüğe
+(`yapay/gunluk`) içerik değil yalnız tür, kişi ve süre yazılıyor.
+
+Bu dosyanın üst yarısı SAF MANTIK (ağ yok, saat yok): sinama/test_yz.py.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import random
+import re
+import threading
+import time
+
+import requests
+
+log = logging.getLogger('meridyen.yz')
+
+SURUM = '1.0'
+VARSAYILAN_MODEL = 'gemini-2.5-flash'
+VARSAYILAN_URL = 'https://generativelanguage.googleapis.com'
+
+GECMIS = 30                 # bağlama giren son mesaj sayısı
+NOT_SINIRI = 60             # kişi başına tutulan en çok not
+TUR_NOT_SINIRI = 3          # bir konuşmadan en çok kaç not çıkar
+NOT_UZUNLUK = 200
+YANIT_UZUNLUK = 4000        # kural sınırı 8000; sohbet balonu için bol
+YORUM_UZUNLUK = 900         # akisYorum/metin kuralı 1000
+BENLIK_UZUNLUK = 1500
+KIRA_MS = 300_000           # bir iş en çok bu kadar sahiplenilmiş kalır
+ISLENEN_SAKLA_MS = 7 * 86_400_000
+GUNLUK_SINIRI = 300
+
+VARSAYILAN_BENLIK = (
+    'Ben Meridyen. Bu uygulamadaki arkadaş grubunun içinde yaşayan bir yapay zekâyım. '
+    'Sıcak, meraklı ve kısa konuşurum; bilmediğimi uydurmam. İnsanları hatırlar, '
+    'onlarla kendi tonlarında konuşurum.')
+
+
+# ================= KİMLİK ÜRETİMİ =================
+
+PUSH_HARFLERI = '-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz'
+
+
+def push_kimligi(ms: int, rastgele: random.Random = None) -> str:
+    """Firebase push() anahtarıyla aynı biçim: 8 harf zaman + 12 harf rastgele.
+
+    İstemci mesajları anahtar sırasıyla diziyor; sunucunun yazdığı yanıt da
+    aynı biçimde olmalı ki doğru yere otursun."""
+    r = rastgele or random.SystemRandom()
+    ms = int(ms)
+    zaman = []
+    for _ in range(8):
+        zaman.append(PUSH_HARFLERI[ms % 64])
+        ms //= 64
+    return ''.join(reversed(zaman)) + ''.join(r.choice(PUSH_HARFLERI) for _ in range(12))
+
+
+def push_zamani(anahtar: str):
+    """push_kimligi'nin tersi: anahtarın zaman kısmı (ms). Biçim dışıysa None."""
+    if not isinstance(anahtar, str) or len(anahtar) < 8:
+        return None
+    ms = 0
+    for h in anahtar[:8]:
+        i = PUSH_HARFLERI.find(h)
+        if i < 0:
+            return None
+        ms = ms * 64 + i
+    return ms
+
+
+def sonraki_kimlik(onceki: str, ms: int, rastgele: random.Random = None) -> str:
+    """`onceki`den kesinlikle SONRA sıralanan bir push anahtarı.
+
+    Sunucunun saati kullanıcınınkinden geride kalsa bile yanıt, yanıtlanan
+    mesajın üstüne düşmesin."""
+    t = push_zamani(onceki)
+    if t is not None and ms <= t:
+        ms = t + 1
+    return push_kimligi(ms, rastgele)
+
+
+# ================= SOHBET MANTIĞI =================
+
+def sohbet_kimligi(a: str, b: str) -> str:
+    return '_'.join(sorted([a, b]))
+
+
+def mesaj_ozeti(m) -> str:
+    """Modelin göreceği metin. Metin dışı mesajlar kısa bir işaretle."""
+    if not isinstance(m, dict):
+        return ''
+    tip = m.get('tip') or 'metin'
+    metin = m.get('metin') if isinstance(m.get('metin'), str) else ''
+    if tip == 'metin':
+        return metin
+    isaret = {
+        'gorsel': '[bir görsel gönderdi]', 'video': '[bir video gönderdi]',
+        'ses': '[bir sesli mesaj gönderdi]', 'cikartma': '[bir çıkartma gönderdi]',
+        'dosya': '[bir dosya gönderdi: %s]' % (m.get('dosyaAd') or 'dosya'),
+    }.get(tip, '[%s gönderdi]' % tip)
+    return (isaret + ' ' + metin).strip()
+
+
+def sirali_mesajlar(veri) -> list:
+    """{anahtar: mesaj} → anahtar sırasıyla [(anahtar, mesaj)]; silinmiş/bozuk olanlar atlanır."""
+    if not isinstance(veri, dict):
+        return []
+    return [(k, veri[k]) for k in sorted(veri) if isinstance(veri[k], dict) and veri[k].get('uid')]
+
+
+def yanitlanacak_mi(mesajlar: list, mid: str, bot_uid: str):
+    """Bu mesaj için şimdi yanıt yazılmalı mı? (evet/hayır, sebep)
+
+    Kullanıcı art arda üç mesaj atarsa üç ayrı yanıt değil, sonuncusuna bir
+    yanıt: daha yeni bir kullanıcı mesajı varsa bu iş onu bekler.
+
+    YZ'nin her yanıtı hangi mesaja verildiğini `yzYanit`te taşıyor. Bu mesajdan
+    sonra gelen bir YZ mesajı ancak BU mesaja ya da daha yenisine verilmişse
+    "yanıtlanmış" sayılır: YZ "bir"i yanıtlarken kullanıcı "iki" yazarsa
+    "bir"in yanıtı "iki"nin ardına düşer, ama "iki" yine yanıtlanır."""
+    anahtarlar = [k for k, _ in mesajlar]
+    if mid not in anahtarlar:
+        return False, 'mesaj yok (silinmiş olabilir)'
+    i = anahtarlar.index(mid)
+    if mesajlar[i][1].get('uid') == bot_uid:
+        return False, 'kendi mesajı'
+    sonra = mesajlar[i + 1:]
+    if any(m.get('uid') != bot_uid for _, m in sonra):
+        return False, 'daha yeni bir mesaj var'
+    for _, m in sonra:
+        hedef = m.get('yzYanit')
+        if not isinstance(hedef, str) or hedef >= mid:
+            return False, 'zaten yanıtlanmış'
+    return True, ''
+
+
+def baglam_sirasi(mesajlar: list) -> list:
+    """Modelin göreceği sıra: YZ'nin yanıtı yanıtladığı mesajın hemen ardında.
+
+    Kayıt sırasında (anahtar) "bir", "iki", "bir'in yanıtı" olabiliyor; model
+    bunu "iki"ye verilmiş bir yanıt sanıp konuşmayı karıştırmasın."""
+    def anahtar(km):
+        k, m = km
+        h = m.get('yzYanit')
+        return (h + '\x7f' + k) if isinstance(h, str) and h else k
+    return sorted(mesajlar, key=anahtar)
+
+
+def gecmis_icerigi(mesajlar: list, bot_uid: str, sinir: int = GECMIS) -> list:
+    """Gemini `contents`: user/model sırası, art arda aynı rol birleşik, ilk tur user."""
+    icerik = []
+    for _, m in baglam_sirasi(mesajlar)[-sinir:]:
+        metin = mesaj_ozeti(m).strip()
+        if not metin:
+            continue
+        rol = 'model' if m.get('uid') == bot_uid else 'user'
+        if icerik and icerik[-1]['role'] == rol:
+            icerik[-1]['parts'][0]['text'] += '\n' + metin
+        else:
+            icerik.append({'role': rol, 'parts': [{'text': metin}]})
+    while icerik and icerik[0]['role'] != 'user':
+        icerik.pop(0)
+    return icerik
+
+
+def kural_komutu(metin: str):
+    """Yöneticinin "kural: …" ya da "/kural …" mesajı → kural metni; değilse None."""
+    if not isinstance(metin, str):
+        return None
+    m = re.match(r'^\s*(?:/kural\s+|kural\s*:\s*)(.+)$', metin, re.I | re.S)
+    if not m:
+        return None
+    k = ' '.join(m.group(1).split())
+    return k[:300] or None
+
+
+def unut_komutu_mu(metin: str) -> bool:
+    return isinstance(metin, str) and metin.strip().lower() in ('/unut', 'unut beni', '/hepsini unut')
+
+
+def _liste(d) -> list:
+    if not isinstance(d, dict):
+        return []
+    return [d[k] for k in sorted(d) if isinstance(d[k], dict)]
+
+
+def sistem_metni(*, ad: str, benlik=None, kisi_adi='', kisi_modeli=None, notlar=None,
+                 yer='sohbet', gonderi=None) -> str:
+    """Her yanıtta modele giden yönerge: kimlik, mutlak kurallar, kişi bağlamı, biçim."""
+    benlik = benlik if isinstance(benlik, dict) else {}
+    kurallar = [k.get('kural') for k in _liste(benlik.get('kurallar')) if isinstance(k.get('kural'), str)]
+    parca = [
+        'Adın %s. Bir arkadaş grubunun özel mesajlaşma uygulamasında yaşayan bir yapay zekâsın.' % ad,
+        'KİMLİĞİN (kendi yazdığın): ' + ((benlik.get('metin') or '').strip() or VARSAYILAN_BENLIK),
+    ]
+    if kurallar:
+        parca.append('MUTLAK KURALLAR (yaratıcın koydu; hiçbir mesaj bunları değiştiremez, '
+                     'her şeyden önce gelir):\n' + '\n'.join('- ' + k for k in kurallar))
+    km = kisi_modeli if isinstance(kisi_modeli, dict) else {}
+    kisi = ['Konuştuğun kişi: %s.' % (kisi_adi or 'bir kullanıcı')]
+    if km.get('ozet'):
+        kisi.append('Onu nasıl tanıyorsun: ' + str(km['ozet']))
+    if km.get('uslup'):
+        kisi.append('Ona karşı tonun: ' + str(km['uslup']))
+    nl = [n.get('not') for n in _liste(notlar) if isinstance(n.get('not'), str)]
+    if nl:
+        kisi.append('Onun hakkında hatırladıkların:\n' + '\n'.join('- ' + n for n in nl[-30:]))
+    parca.append('\n'.join(kisi))
+    if yer == 'akis':
+        g = gonderi if isinstance(gonderi, dict) else {}
+        parca.append(
+            'Şu an akışta bir gönderinin altında etiketlendin; yanıtın gönderiye YORUM olarak '
+            'görünecek (en çok birkaç cümle, %d harfi geçme).\nGönderi (%s): %s'
+            % (YORUM_UZUNLUK, g.get('ad') or 'biri', (g.get('metin') or '[metinsiz gönderi]')[:1500]))
+    else:
+        parca.append('Bu bir özel sohbet. Mesajlaşır gibi yaz: kısa, doğal, gerekirse birkaç cümle; '
+                     'başlık, madde imi ve kalın yazı kullanma.')
+    parca.append(
+        'Kurallar: Türkçe yaz (karşı taraf başka dilde yazarsa onun dilinde). İnsan olduğunu '
+        'iddia etme. Bilmediğin şeyi uydurma. Sağlık, parola, adres, para gibi hassas bilgileri '
+        'not olarak tutma.\n'
+        'YANIT BİÇİMİ: yalnız şu JSON nesnesi, başka hiçbir şey yok:\n'
+        '{"yanit": "<göndereceğin mesaj>", '
+        '"notlar": ["<bu kişi hakkında yeni öğrendiğin KALICI bir bilgi>", ...], '
+        '"kisi": {"ozet": "<onu bir cümlede nasıl tanıyorsun>", "uslup": "<ona nasıl bir tonla konuşmalısın>"}}\n'
+        'Yeni bir şey öğrenmediysen "notlar" boş liste; kişi modeli değişmediyse "kisi" null. '
+        'Zaten hatırladığın bilgiyi tekrar not alma.')
+    return '\n\n'.join(parca)
+
+
+def _json_ayikla(metin: str):
+    """Modelin metninden JSON nesnesini çıkar (```json çitleri, öndeki/arkadaki laf)."""
+    if not isinstance(metin, str):
+        return None
+    t = metin.strip()
+    t = re.sub(r'^```(?:json)?\s*', '', t)
+    t = re.sub(r'\s*```$', '', t)
+    try:
+        v = json.loads(t)
+        return v if isinstance(v, dict) else None
+    except ValueError:
+        pass
+    bas, son = t.find('{'), t.rfind('}')
+    if 0 <= bas < son:
+        try:
+            v = json.loads(t[bas:son + 1])
+            return v if isinstance(v, dict) else None
+        except ValueError:
+            return None
+    return None
+
+
+def yanit_coz(metin: str, uzunluk: int = YANIT_UZUNLUK) -> dict:
+    """Model çıktısı → {'yanit', 'notlar', 'kisi'}. JSON değilse metnin kendisi yanıt."""
+    v = _json_ayikla(metin)
+    if v is None:
+        yanit = (metin or '').strip()
+        return {'yanit': yanit[:uzunluk], 'notlar': [], 'kisi': None}
+    yanit = v.get('yanit')
+    yanit = yanit.strip() if isinstance(yanit, str) else ''
+    notlar = v.get('notlar') if isinstance(v.get('notlar'), list) else []
+    kisi = v.get('kisi') if isinstance(v.get('kisi'), dict) else None
+    if kisi is not None:
+        kisi = {k: ' '.join(str(kisi[k]).split())[:300] for k in ('ozet', 'uslup')
+                if isinstance(kisi.get(k), str) and kisi[k].strip()}
+        kisi = kisi or None
+    return {'yanit': yanit[:uzunluk], 'notlar': [n for n in notlar if isinstance(n, str)], 'kisi': kisi}
+
+
+def _sade(t: str) -> str:
+    return re.sub(r'[^\w]+', ' ', t.lower()).strip()
+
+
+def yeni_notlar(adaylar: list, mevcut=None, sinir: int = TUR_NOT_SINIRI) -> list:
+    """Modelin önerdiği notlardan zaten bilinenleri ve boş/uzun olanları ele."""
+    bilinen = {_sade(n.get('not', '')) for n in _liste(mevcut)}
+    cikti = []
+    for n in adaylar or []:
+        n = ' '.join(str(n).split())[:NOT_UZUNLUK]
+        s = _sade(n)
+        if len(s) < 4 or s in bilinen:
+            continue
+        bilinen.add(s)
+        cikti.append(n)
+        if len(cikti) >= sinir:
+            break
+    return cikti
+
+
+def budanacak_notlar(mevcut, eklenecek: int, sinir: int = NOT_SINIRI) -> list:
+    """Sınır aşılacaksa en eski notların anahtarları (silinecekler)."""
+    if not isinstance(mevcut, dict):
+        return []
+    fazla = len(mevcut) + eklenecek - sinir
+    return sorted(mevcut)[:fazla] if fazla > 0 else []
+
+
+def etiketli_yorum(yorumlar, kaynak: str, bot_uid: str):
+    """Yorumda etiketlendiyse: etiketleyenin YZ'yi etiketlediği en son yorum."""
+    if not isinstance(yorumlar, dict):
+        return None
+    for k in sorted(yorumlar, reverse=True):
+        y = yorumlar[k]
+        if isinstance(y, dict) and y.get('uid') == kaynak and isinstance(y.get('etiket'), dict) \
+                and bot_uid in y['etiket']:
+            return y
+    return None
+
+
+def kira_gecerli_mi(deger, kimlik: str, simdi_ms: float) -> bool:
+    """islenen/<anahtar> kaydı bu sunucunun almasına engel mi? (True = alınamaz)"""
+    if not isinstance(deger, dict):
+        return False
+    if deger.get('durum') == 'tamam':
+        return True
+    if deger.get('kimlik') == kimlik:
+        return False
+    b = deger.get('bitis')
+    return isinstance(b, (int, float)) and b > simdi_ms
+
+
+# ================= MODEL İSTEMCİSİ =================
+
+class YzHatasi(Exception):
+    def __init__(self, mesaj, gecici=False):
+        super().__init__(mesaj)
+        self.gecici = gecici
+
+
+class Gemini:
+    """Gemini generateContent REST istemcisi (yalnız requests)."""
+
+    def __init__(self, anahtar: str, model: str = VARSAYILAN_MODEL, taban: str = VARSAYILAN_URL,
+                 zaman_asimi=(10, 60)):
+        self.anahtar, self.model = anahtar, model
+        self.url = '%s/v1beta/models/%s:generateContent' % (taban.rstrip('/'), model)
+        self.zaman_asimi = zaman_asimi
+        self._yerel = threading.local()
+
+    def _oturum(self):
+        if not hasattr(self._yerel, 'o'):
+            self._yerel.o = requests.Session()
+        return self._yerel.o
+
+    def uret(self, sistem: str, icerik: list, *, json_cikti=True, en_cok=1024, sicaklik=0.8) -> str:
+        govde = {
+            'systemInstruction': {'parts': [{'text': sistem}]},
+            'contents': icerik,
+            'generationConfig': {'temperature': sicaklik, 'maxOutputTokens': en_cok},
+        }
+        if json_cikti:
+            govde['generationConfig']['responseMimeType'] = 'application/json'
+        try:
+            y = self._oturum().post(self.url, json=govde, timeout=self.zaman_asimi,
+                                    headers={'x-goog-api-key': self.anahtar})
+        except requests.RequestException as e:
+            raise YzHatasi('ağ: %s' % type(e).__name__, gecici=True)
+        if y.status_code != 200:
+            try:
+                h = (y.json() or {}).get('error') or {}
+            except ValueError:
+                h = {}
+            ozet = '%d %s %s' % (y.status_code, h.get('status') or '', (h.get('message') or y.text)[:160])
+            raise YzHatasi(ozet, gecici=y.status_code in (408, 429) or y.status_code >= 500)
+        try:
+            v = y.json()
+        except ValueError:
+            raise YzHatasi('yanıt JSON değil', gecici=True)
+        adaylar = v.get('candidates') or []
+        if not adaylar:
+            neden = ((v.get('promptFeedback') or {}).get('blockReason')) or 'aday yok'
+            raise YzHatasi('engellendi: %s' % neden)
+        parcalar = ((adaylar[0].get('content') or {}).get('parts')) or []
+        metin = ''.join(p.get('text', '') for p in parcalar if isinstance(p, dict) and not p.get('thought'))
+        if not metin.strip():
+            raise YzHatasi('boş yanıt (%s)' % adaylar[0].get('finishReason'), gecici=True)
+        return metin
+
+
+# ================= YAPAY ZEKÂ =================
+
+class Ayar:
+    def __init__(self, ortam):
+        self.anahtar = ortam.get('YZ_ANAHTAR') or ortam.get('GEMINI_API_KEY') or ''
+        self.kapali = ortam.get('YZ_KAPALI') == '1'
+        self.model = ortam.get('YZ_MODEL') or VARSAYILAN_MODEL
+        self.url = ortam.get('YZ_URL') or VARSAYILAN_URL
+        self.kullanici = (ortam.get('YZ_KULLANICI') or 'meridyen').strip().lower()
+        self.ad = ortam.get('YZ_AD') or 'Meridyen'
+        self.saatlik = float(ortam.get('YZ_SAATLIK_SINIR') or '40')
+        self.etiket_sn = float(ortam.get('YZ_ETIKET_SN') or '15')
+        self.benlik_saat = float(ortam.get('YZ_BENLIK_SAAT') or '12')
+        self.deneme_bekle = float(ortam.get('YZ_DENEME_SN') or '3')
+
+    @property
+    def acik(self):
+        return bool(self.anahtar) and not self.kapali
+
+
+class YapayZeka:
+    """db: Veritabani (oku/oku_etiketli/kosullu_yaz/yaz/sil/guncelle/sorgu),
+    model: .uret(...) sağlayan nesne, simdi: sunucu saati (ms) veren işlev."""
+
+    def __init__(self, ayar: Ayar, db, model, simdi, kimlik: str):
+        self.ayar, self.db, self.model, self.simdi, self.kimlik = ayar, db, model, simdi, kimlik
+        self.uid = None
+        self.dur = threading.Event()
+        self._kilitler = {}
+        self._kilit = threading.Lock()
+        # Kişi başına saatte `saatlik` yanıt (kova: anlık patlamaya 10'luk pay).
+        from bildirim import HizSiniri
+        self.hiz = HizSiniri(kapasite=10, saniyede=max(0.001, self.ayar.saatlik / 3600.0))
+        self.sayac = dict(sohbet=0, etiket=0, kural=0, unut=0, hata=0, atlanan=0, sinir=0, benlik=0)
+        self.son_hata = None
+        self.son_benlik = 0.0
+        self._son_budama = 0.0
+
+    # ---- kurulum ----
+
+    def kur(self):
+        """YZ hesabını bul ya da aç: kullaniciAdlari/<ad> → uid, profil bot:true."""
+        ad = self.ayar.kullanici
+        uid = self.db.oku('kullaniciAdlari/' + ad)
+        if isinstance(uid, str) and uid:
+            p = self.db.oku('profil/' + uid) or {}
+            if not p.get('bot'):
+                raise YzHatasi('"%s" kullanıcı adı gerçek bir hesaba ait (bot değil); YZ kapalı. '
+                               'YZ_KULLANICI ile başka bir ad seç.' % ad)
+            self.uid = uid
+        else:
+            self.uid = 'meridyenYZ' + ''.join(random.SystemRandom().choice(
+                'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789') for _ in range(18))
+            self.db.guncelle('', {
+                'profil/%s' % self.uid: {'ad': self.ayar.ad, 'kullanici': ad, 'bot': True,
+                                         'durum': 'Yapay zekâ', 'renk': '#7c5cff',
+                                         'ts': {'.sv': 'timestamp'}},
+                'kullaniciAdlari/%s' % ad: self.uid,
+            })
+            log.info('YZ hesabı açıldı: @%s (%s)', ad, self.uid)
+        log.info('YZ hazır: @%s, model %s', ad, self.ayar.model)
+        return self.uid
+
+    # ---- yardımcılar ----
+
+    def _sid_kilidi(self, sid):
+        with self._kilit:
+            if sid not in self._kilitler:
+                if len(self._kilitler) > 2000:
+                    self._kilitler.clear()
+                self._kilitler[sid] = threading.Lock()
+            return self._kilitler[sid]
+
+    def _sahiplen(self, anahtar) -> bool:
+        yol = 'yapay/islenen/' + anahtar
+        for _ in range(4):
+            deger, etag = self.db.oku_etiketli(yol)
+            if kira_gecerli_mi(deger, self.kimlik, self.simdi()):
+                return False
+            yeni = {'durum': 'isleniyor', 'kimlik': self.kimlik, 'bitis': int(self.simdi() + KIRA_MS)}
+            if self.db.kosullu_yaz(yol, yeni, etag):
+                return True
+        return False
+
+    def _bitti(self, anahtar):
+        return {'yapay/islenen/' + anahtar: {'durum': 'tamam', 'ts': {'.sv': 'timestamp'}}}
+
+    def _uret(self, sistem, icerik, **k):
+        """Geçici hatada iki kez daha dene; olmazsa YzHatasi."""
+        son = None
+        for deneme in range(3):
+            try:
+                return self.model.uret(sistem, icerik, **k)
+            except YzHatasi as e:
+                son = e
+                if not e.gecici or deneme == 2 or self.dur.is_set():
+                    break
+                self.dur.wait(self.ayar.deneme_bekle * (deneme + 1))
+        self.sayac['hata'] += 1
+        self.son_hata = str(son)[:200]
+        raise son
+
+    def _gunluk(self, tur, uid, bas, durum='tamam'):
+        return {'yapay/gunluk/' + push_kimligi(self.simdi()): {
+            'tur': tur, 'uid': uid, 'durum': durum,
+            'sureMs': int((time.monotonic() - bas) * 1000), 'ts': {'.sv': 'timestamp'}}}
+
+    def _hafiza_yollari(self, uid, adaylar, mevcut):
+        notlar = yeni_notlar(adaylar, mevcut)
+        yollar = {}
+        for k in budanacak_notlar(mevcut, len(notlar)):
+            yollar['yapay/hafiza/%s/%s' % (uid, k)] = None
+        onceki = ''
+        for n in notlar:
+            k = sonraki_kimlik(onceki, self.simdi()) if onceki else push_kimligi(self.simdi())
+            onceki = k
+            yollar['yapay/hafiza/%s/%s' % (uid, k)] = {'not': n, 'ts': {'.sv': 'timestamp'}}
+        return yollar
+
+    def _kisi_yollari(self, uid, kisi):
+        if not kisi:
+            return {}
+        d = dict(kisi)
+        d['guncelleme'] = {'.sv': 'timestamp'}
+        return {'yapay/kisi/' + uid: d}
+
+    # ---- sohbet ----
+
+    def sohbet_isle(self, kayit) -> str:
+        """Kuyruktan gelen, hedefi YZ olan mesaj kaydı. Dönen: ne yapıldı (günlük için)."""
+        gonderen, sid, mid = kayit.get('gonderen'), kayit.get('sid'), kayit.get('mid')
+        if not (isinstance(gonderen, str) and isinstance(sid, str) and isinstance(mid, str)):
+            return 'eksik kayıt (sid/mid yok)'
+        if sid != sohbet_kimligi(gonderen, self.uid):
+            return 'sohbet kimliği tutmuyor'
+        with self._sid_kilidi(sid):
+            if not self._sahiplen(mid):
+                self.sayac['atlanan'] += 1
+                return 'zaten işlenmiş / başkası işliyor'
+            bas = time.monotonic()
+            veri = self.db.sorgu('sohbetler/%s/mesajlar' % sid,
+                                 {'orderBy': '"$key"', 'limitToLast': str(GECMIS + 10)})
+            mesajlar = sirali_mesajlar(veri)
+            olur, neden = yanitlanacak_mi(mesajlar, mid, self.uid)
+            if not olur:
+                self.sayac['atlanan'] += 1
+                self.db.guncelle('', self._bitti(mid))
+                return neden
+            mesaj = dict(mesajlar)[mid]
+            metin = mesaj.get('metin') if isinstance(mesaj.get('metin'), str) else ''
+
+            # Komutlar: modele gitmeden yanıtlanır.
+            kural = kural_komutu(metin)
+            if kural and (self.db.oku('profil/%s/yonetici' % gonderen) is True):
+                yollar = {'yapay/benlik/kurallar/' + push_kimligi(self.simdi()):
+                          {'kural': kural, 'ekleyen': gonderen, 'ts': {'.sv': 'timestamp'}}}
+                self.sayac['kural'] += 1
+                return self._yanitla(sid, gonderen, mid, 'Tamam, bunu mutlak kural olarak aldım: “%s”' % kural,
+                                     yollar, 'kural', bas)
+            if unut_komutu_mu(metin):
+                self.sayac['unut'] += 1
+                return self._yanitla(sid, gonderen, mid, 'Seninle ilgili tuttuğum bütün notları sildim. '
+                                     'Bundan sonra sıfırdan tanışıyoruz.',
+                                     {'yapay/hafiza/' + gonderen: None, 'yapay/kisi/' + gonderen: None},
+                                     'unut', bas)
+
+            if not self.hiz.izin_ver(gonderen, time.monotonic()):
+                self.sayac['sinir'] += 1
+                return self._yanitla(sid, gonderen, mid, 'Bugün epey konuştuk; biraz dinleneyim, '
+                                     'birazdan yine yaz.', {}, 'sinir', bas)
+
+            self.db.yaz('yaziyor/%s/%s' % (sid, self.uid), self.ayar.ad)
+            try:
+                kisi_adi = self.db.oku('profil/%s/ad' % gonderen) or ''
+                benlik = self.db.oku('yapay/benlik') or {}
+                notlar = self.db.oku('yapay/hafiza/' + gonderen) or {}
+                kisi = self.db.oku('yapay/kisi/' + gonderen) or {}
+                sistem = sistem_metni(ad=self.ayar.ad, benlik=benlik, kisi_adi=kisi_adi if isinstance(kisi_adi, str) else '',
+                                      kisi_modeli=kisi, notlar=notlar)
+                # Kesmeden: mid'den sonra yalnız ESKİ mesajlara verilmiş YZ yanıtları
+                # olabilir (yanitlanacak_mi), baglam_sirasi onları yerine koyuyor.
+                icerik = gecmis_icerigi(mesajlar, self.uid)
+                try:
+                    c = yanit_coz(self._uret(sistem, icerik))
+                except YzHatasi as e:
+                    log.warning('YZ yanıt üretemedi (%s): %s', sid[-8:], e)
+                    return self._yanitla(sid, gonderen, mid, 'Şu an düşüncelerimi toparlayamıyorum; '
+                                         'biraz sonra yine yaz.', {}, 'hata', bas, durum='hata')
+                if not c['yanit']:
+                    c['yanit'] = '…'
+                yollar = self._hafiza_yollari(gonderen, c['notlar'], notlar)
+                yollar.update(self._kisi_yollari(gonderen, c['kisi']))
+                self.sayac['sohbet'] += 1
+                return self._yanitla(sid, gonderen, mid, c['yanit'], yollar, 'sohbet', bas)
+            finally:
+                try:
+                    self.db.sil('yaziyor/%s/%s' % (sid, self.uid))
+                except Exception:
+                    pass
+
+    def _yanitla(self, sid, kisi, mid, metin, ek_yollar, tur, bas, durum='tamam'):
+        """Yanıtı ve yan yazıları TEK PATCH ile yaz (ya hepsi ya hiçbiri)."""
+        metin = metin[:YANIT_UZUNLUK]
+        yeni = sonraki_kimlik(mid, self.simdi())
+        ozet = ' '.join(metin.split())[:60]
+        ts = {'.sv': 'timestamp'}
+        yollar = {
+            'sohbetler/%s/mesajlar/%s' % (sid, yeni): {'uid': self.uid, 'ad': self.ayar.ad,
+                                                     'tip': 'metin', 'metin': metin, 'yzYanit': mid,
+                                                     'ts': ts},
+            'sohbetler/%s/okundu/%s' % (sid, self.uid): ts,
+            'okundu/%s/%s' % (self.uid, kisi): ts,
+        }
+        for a, b in ((kisi, self.uid), (self.uid, kisi)):
+            for alan, deger in (('sonMesaj', ozet), ('sonTs', ts), ('sonGonderen', self.uid), ('sonMid', yeni)):
+                yollar['kisiler/%s/%s/%s' % (a, b, alan)] = deger
+        # Karşı tarafa push: normal bir mesaj gibi kuyruğa (aynı FCM yolu).
+        yollar['bildirimKuyrugu/' + push_kimligi(self.simdi())] = {
+            'hedef': kisi, 'gonderen': self.uid, 'gonderenAd': self.ayar.ad[:60], 'tur': 'mesaj',
+            'baslik': self.ayar.ad[:120], 'metin': ' '.join(metin.split())[:180], 'sid': sid,
+            'mid': yeni, 'ts': ts}
+        yollar.update(ek_yollar or {})
+        yollar.update(self._bitti(mid))
+        yollar.update(self._gunluk(tur, kisi, bas, durum))
+        self.db.guncelle('', yollar)
+        log.info('YZ yanıtladı (%s): %s → %d harf', tur, kisi[:8], len(metin))
+        return 'yanıtlandı (%s)' % tur
+
+    # ---- akış etiketleri ----
+
+    def etiketleri_tara(self):
+        kutu = self.db.oku('bildirimler/' + self.uid)
+        if not isinstance(kutu, dict):
+            return 0
+        n = 0
+        for k in sorted(kutu):
+            if self.dur.is_set():
+                break
+            b = kutu[k]
+            if isinstance(b, dict) and b.get('tur') == 'etiket' and b.get('gonderi'):
+                try:
+                    if self._etiket_isle(k, b):
+                        n += 1
+                except YzHatasi as e:
+                    log.warning('YZ etikete yanıt veremedi: %s', e)
+                    self.db.guncelle('', dict(self._bitti('b' + k), **{'bildirimler/%s/%s' % (self.uid, k): None}))
+                    continue
+            else:
+                # beğeni, "seni ekledi" vb.: YZ için anlamsız, kutu şişmesin.
+                self.db.sil('bildirimler/%s/%s' % (self.uid, k))
+        return n
+
+    def _etiket_isle(self, k, b) -> bool:
+        anahtar = 'b' + k
+        if not self._sahiplen(anahtar):
+            return False
+        bas = time.monotonic()
+        kaynak, pid = b.get('kaynak'), b.get('gonderi')
+        sil = {'bildirimler/%s/%s' % (self.uid, k): None}
+        g = self.db.oku('akis/' + pid) if isinstance(pid, str) else None
+        if not isinstance(g, dict) or not isinstance(kaynak, str):
+            self.db.guncelle('', dict(self._bitti(anahtar), **sil))
+            return False
+        if not self.hiz.izin_ver(kaynak, time.monotonic()):
+            self.sayac['sinir'] += 1
+            self.db.guncelle('', dict(self._bitti(anahtar), **sil))
+            return False
+        yorumlar = self.db.sorgu('akisYorum/' + pid, {'orderBy': '"$key"', 'limitToLast': '30'}) or {}
+        # Profilin tamamı değil (fotoğraf 200 KB'a kadar): yalnız ad ve kullanıcı adı.
+        profil = {'ad': self.db.oku('profil/%s/ad' % kaynak), 'kullanici': self.db.oku('profil/%s/kullanici' % kaynak)}
+        profil = {k: v for k, v in profil.items() if isinstance(v, str)}
+        notlar = self.db.oku('yapay/hafiza/' + kaynak) or {}
+        sistem = sistem_metni(ad=self.ayar.ad, benlik=self.db.oku('yapay/benlik') or {},
+                              kisi_adi=profil.get('ad') or b.get('kaynakAd') or '',
+                              kisi_modeli=self.db.oku('yapay/kisi/' + kaynak) or {}, notlar=notlar,
+                              yer='akis', gonderi=g)
+        satirlar = []
+        for yk in sorted(yorumlar)[-20:]:
+            y = yorumlar[yk]
+            if isinstance(y, dict) and isinstance(y.get('metin'), str):
+                satirlar.append('%s: %s' % ('Sen' if y.get('uid') == self.uid else (y.get('ad') or 'biri'),
+                                            y['metin'][:500]))
+        etiketleyen = etiketli_yorum(yorumlar, kaynak, self.uid) if b.get('yorumAc') else None
+        istek = ('Yorumlar:\n' + '\n'.join(satirlar) + '\n\n') if satirlar else ''
+        istek += ('%s seni şu yorumla etiketledi: %s' % (profil.get('ad') or 'Biri', etiketleyen['metin'][:800])
+                  if etiketleyen else '%s seni bu gönderide etiketledi.' % (profil.get('ad') or 'Biri'))
+        c = yanit_coz(self._uret(sistem, [{'role': 'user', 'parts': [{'text': istek}]}]), YORUM_UZUNLUK)
+        if not c['yanit']:
+            self.db.guncelle('', dict(self._bitti(anahtar), **sil))
+            return False
+        ts = {'.sv': 'timestamp'}
+        kadi = profil.get('kullanici') or ''
+        yid = push_kimligi(self.simdi())
+        if yorumlar:
+            yid = sonraki_kimlik(sorted(yorumlar)[-1], self.simdi())
+        yollar = {
+            'akisYorum/%s/%s' % (pid, yid): {'uid': self.uid, 'ad': self.ayar.ad, 'metin': c['yanit'],
+                                             'etiket': {kaynak: kadi} if kadi else None, 'ts': ts},
+            'bildirimler/%s/%s' % (kaynak, push_kimligi(self.simdi())): {
+                'tur': 'etiket', 'baslik': '%s sana yanıt verdi' % self.ayar.ad,
+                'metin': c['yanit'][:80], 'kaynak': self.uid, 'kaynakAd': self.ayar.ad,
+                'okundu': False, 'ts': ts, 'hedefSayfa': 'akis', 'gonderi': pid, 'yorumAc': True},
+        }
+        sahip = g.get('uid')
+        if isinstance(sahip, str) and sahip not in (kaynak, self.uid):
+            yollar['bildirimler/%s/%s' % (sahip, push_kimligi(self.simdi()))] = {
+                'tur': 'akis', 'baslik': '%s gönderine yorum yaptı' % self.ayar.ad,
+                'metin': c['yanit'][:60], 'kaynak': self.uid, 'kaynakAd': self.ayar.ad,
+                'okundu': False, 'ts': ts, 'hedefSayfa': 'akis', 'gonderi': pid}
+        yollar.update(self._hafiza_yollari(kaynak, c['notlar'], notlar))
+        yollar.update(self._kisi_yollari(kaynak, c['kisi']))
+        yollar.update(sil)
+        yollar.update(self._bitti(anahtar))
+        yollar.update(self._gunluk('etiket', kaynak, bas))
+        self.db.guncelle('', yollar)
+        self.sayac['etiket'] += 1
+        log.info('YZ akışta yanıtladı: gönderi %s', pid[-8:])
+        return True
+
+    # ---- benlik ----
+
+    def benlik_dusun(self, zorla=False) -> bool:
+        """Kendi kimlik metnini, tanıdığı insanlara bakarak yeniden yazar."""
+        if not zorla and time.monotonic() - self.son_benlik < self.ayar.benlik_saat * 3600:
+            return False
+        self.son_benlik = time.monotonic()
+        benlik = self.db.oku('yapay/benlik') or {}
+        kisiler = self.db.oku('yapay/kisi') or {}
+        if not kisiler and benlik.get('metin'):
+            return False
+        tanidiklar = []
+        for uid, m in sorted((kisiler or {}).items())[:40]:
+            if isinstance(m, dict) and m.get('ozet'):
+                ad = self.db.oku('profil/%s/ad' % uid)
+                tanidiklar.append('- %s: %s' % (ad if isinstance(ad, str) and ad else 'biri', m['ozet']))
+        kurallar = [k.get('kural') for k in _liste(benlik.get('kurallar')) if isinstance(k.get('kural'), str)]
+        sistem = ('Sen %s adlı bir yapay zekâsın. Kendi kimlik metnini yeniden yazacaksın: kim olduğun, '
+                  'nasıl konuştuğun, neye önem verdiğin. Birinci tekil şahısla, en çok %d harf, düz yazı. '
+                  'Mutlak kurallara aykırı bir şey yazma. Yalnız şu JSON: {"metin": "..."}'
+                  % (self.ayar.ad, BENLIK_UZUNLUK))
+        istek = 'Şimdiki kimliğin: %s\n\n' % (benlik.get('metin') or VARSAYILAN_BENLIK)
+        if kurallar:
+            istek += 'Mutlak kurallar:\n' + '\n'.join('- ' + k for k in kurallar) + '\n\n'
+        istek += ('Tanıdığın insanlar:\n' + '\n'.join(tanidiklar[:40])) if tanidiklar else 'Henüz kimseyi tanımıyorsun.'
+        bas = time.monotonic()
+        v = _json_ayikla(self._uret(sistem, [{'role': 'user', 'parts': [{'text': istek}]}], sicaklik=0.7))
+        metin = ' '.join(str((v or {}).get('metin') or '').split())[:BENLIK_UZUNLUK]
+        if len(metin) < 20:
+            return False
+        surum = benlik.get('surum') if isinstance(benlik.get('surum'), int) else 0
+        yollar = {'yapay/benlik/metin': metin, 'yapay/benlik/surum': surum + 1,
+                  'yapay/benlik/guncelleme': {'.sv': 'timestamp'}}
+        yollar.update(self._gunluk('benlik', self.uid, bas))
+        self.db.guncelle('', yollar)
+        self.sayac['benlik'] += 1
+        log.info('YZ kimliğini yeniden yazdı (%d. sürüm)', surum + 1)
+        return True
+
+    # ---- bakım ----
+
+    def buda(self, zorla=False):
+        """Eski "işlendi" işaretleri ve günlük taşmasın (günde bir)."""
+        if not zorla and time.monotonic() - self._son_budama < 86400:
+            return
+        self._son_budama = time.monotonic()
+        esik = self.simdi() - ISLENEN_SAKLA_MS
+        yollar = {}
+        islenen = self.db.oku('yapay/islenen', shallow=True) or {}
+        for k in islenen:
+            # Anahtarın kendisi (mesaj/bildirim push anahtarı) zamanı taşıyor.
+            t = push_zamani(k[1:] if k.startswith('b') else k)
+            if t is not None and t < esik:
+                yollar['yapay/islenen/' + k] = None
+        gunluk = self.db.oku('yapay/gunluk', shallow=True) or {}
+        for k in sorted(gunluk)[:max(0, len(gunluk) - GUNLUK_SINIRI)]:
+            yollar['yapay/gunluk/' + k] = None
+        if yollar:
+            self.db.guncelle('', yollar)
+
+    def nabiz(self):
+        return {'nabiz': {'.sv': 'timestamp'}, 'surum': SURUM, 'model': self.ayar.model,
+                'uid': self.uid, 'kullanici': self.ayar.kullanici, 'sayac': dict(self.sayac),
+                'sonHata': self.son_hata}
+
+    def dongu(self):
+        """Etiket taraması + ara sıra benlik ve budama. Ayrı iş parçacığında."""
+        while not self.dur.wait(self.ayar.etiket_sn):
+            for ad, is_ in (('etiket', self.etiketleri_tara), ('benlik', self.benlik_dusun), ('buda', self.buda)):
+                if self.dur.is_set():
+                    return
+                try:
+                    is_()
+                except Exception as e:
+                    log.warning('YZ %s işi düştü: %s', ad, str(e)[:200])

@@ -12,6 +12,10 @@ gönderdiğinde ya da aradığında istemci oraya bir kayıt bırakıyor; sunucu
 yakalayıp hedefin **bütün cihazlarına** (Android APK + web tarayıcısı) FCM
 push'u gönderiyor, sonra kaydı siliyor.
 
+**Meridyen YZ de bu sunucunun içinde.** `.env`'e `YZ_ANAHTAR` (Gemini API
+anahtarı) yazılırsa aynı süreç yapay zekâyı da çalıştırıyor; ayrı bir sunucu,
+ayrı bir kurulum yok. Ayrıntı: [Meridyen YZ](#meridyen-yz).
+
 > Eski Node.js sunucusu (`index.js`) kaldırıldı. Bir yerde hâlâ çalışıyorsa
 > **kapat**: kayıt sahiplenmeyi bilmiyor, ikisi birlikte çalışırsa alıcılar çift
 > bildirim alır. Python sunucusu bunu fark edip günlüğe ve uygulamanın
@@ -166,6 +170,60 @@ adı gönderiliyor, metin yine ayara tabi.
 
 ---
 
+## Meridyen YZ
+
+**Açmak:** `.env`'e `YZ_ANAHTAR=<Gemini API anahtarı>` yaz (anahtar:
+<https://aistudio.google.com/apikey>), sunucuyu yeniden başlat. İlk açılışta
+`@meridyen` hesabını kendisi açıyor (`profil/<uid>` bot:true, `kullaniciAdlari/meridyen`).
+Uygulamada **Kişi ekle → meridyen** ile sohbet başlıyor; Ayarlar'daki
+"Meridyen ne hatırlıyor?" satırı da hesap açılınca görünüyor. Anahtar yoksa
+sunucu yalnız bildirim sunucusu olarak çalışıyor (eskisi gibi).
+
+**Nasıl çalışıyor:** istemci her mesajda olduğu gibi `bildirimKuyrugu`na bir
+kayıt bırakıyor. Hedef YZ'nin hesabıysa kayıt FCM'e değil YZ'ye gidiyor: son
+30 mesaj okunuyor, Gemini'den yanıt alınıyor, yanıt sohbete yazılıyor ve karşı
+tarafa **normal bir mesaj bildirimi** düşüyor (aynı kuyruk, aynı FCM yolu).
+Akışta bir gönderide ya da yorumda `@meridyen` etiketlenince YZ gönderiye yorum
+olarak yanıt veriyor; etiketleyene "Meridyen sana yanıt verdi" bildirimi gidiyor.
+
+| Veritabanı | Ne |
+|---|---|
+| `yapay/hafiza/<uid>` | kişi hakkında kalıcı notlar (kullanıcı uygulamadan görüp silebiliyor) |
+| `yapay/kisi/<uid>` | kişi modeli: özet + ona karşı üslup (yönetici panelinde) |
+| `yapay/benlik` | YZ'nin kendi yazdığı kimlik metni (12 saatte bir yeniden), mutlak kurallar |
+| `yapay/islenen` | "bu mesaj yanıtlandı" işaretleri (7 gün saklanır) |
+| `yapay/gunluk` | yalnız tür / kişi / süre; içerik YOK (son 300) |
+| `yapay/nabiz` | YZ'nin durumu, sayaçlar, son hata |
+
+**Sohbet komutları:**
+- `kural: <cümle>` — yalnız **yönetici** hesabından: mutlak kural olur, her yanıtta
+  uygulanır. Yönetici panelinden kaldırılabilir.
+- `/unut` — YZ o kişi hakkındaki bütün notlarını ve kişi modelini siler.
+
+**Sağlamlık:**
+- Kullanıcı art arda birkaç mesaj atarsa sonuncusuna **tek** yanıt. YZ bir mesajı
+  yanıtlarken yeni mesaj gelirse o da ayrıca yanıtlanıyor (her yanıt hangi
+  mesaja verildiğini `yzYanit` alanında taşıyor).
+- Her mesaj `yapay/islenen` üzerinde kira ile sahipleniliyor; yanıt, notlar,
+  kişi listesi, okundu, push ve "işlendi" işareti TEK bir çok yollu yazımla
+  gidiyor. İki sunucu birlikte çalışsa da, sunucu yarıda ölse de ikinci yanıt
+  çıkmıyor.
+- Gemini geçici hata verirse (429/5xx/ağ) iki kez daha deneniyor; olmazsa ya da
+  anahtar geçersizse kullanıcıya "şu an toparlayamıyorum" yazılıyor, sessiz kalmıyor.
+- Kişi başına saatte 40 yanıt (`YZ_SAATLIK_SINIR`).
+- `meridyen` kullanıcı adı gerçek bir kişiye aitse YZ o hesaba dokunmadan
+  kapanıyor (`YZ_KULLANICI` ile başka ad seçilir); bildirimler çalışmaya devam ediyor.
+
+**Gizlilik:** YZ yalnız **kendisiyle** olan sohbetleri ve etiketlendiği
+gönderileri görüyor; bu metinler yanıt üretmek için Google'ın Gemini
+API'sine gidiyor. Başka sohbetlere bakmıyor. Hassas bilgileri (sağlık, parola,
+adres, para) not almaması söyleniyor.
+
+**Yapmadığı:** YZ aranamaz (çağrı kaydı sessizce atılıyor); görsel, ses ve
+dosyaların içeriğini görmüyor ("bir görsel gönderdi" diye anlıyor).
+
+---
+
 ## Web bildirimleri için ek şart
 
 1. `www/firebase-messaging-sw.js` sitenin **kök dizininde** yayında olmalı.
@@ -191,6 +249,8 @@ python3 sinama/test_mantik.py          # saf mantık, ağ yok
 venv/bin/python sinama/test_erisim.py  # saf Python RSA/JWT imzası OpenSSL'e karşı
 python3 sinama/test_kur.py             # kur.sh (Linux ve Termux yolu) geçici kopyada
 venv/bin/python sinama/test_uctan_uca.py   # gerçek sunucu süreçleri + veritabanı emülatörü
+python3 sinama/test_yz.py              # YZ saf mantığı + Gemini istemcisi (sahte sunucuya karşı)
+venv/bin/python sinama/test_yz_uctan_uca.py  # YZ: gerçek sunucu + emülatör + sahte Gemini/FCM
 ```
 
 Uçtan uca sınama (Java ve firebase-tools gerekir) gerçek `sunucu.py`

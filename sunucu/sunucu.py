@@ -25,6 +25,10 @@ kurulabiliyor (hiçbir şey derlenmiyor).
     kez göstermiyor (uygulamanın kendi bildirimi ya da yeniden gönderim).
   - Hesap değiştirilmiş telefonun eski hesaptaki kaydına gönderilmiyor.
 
+MERIDYEN YZ: `YZ_ANAHTAR` verilirse aynı süreç yapay zekâyı da çalıştırıyor
+(yz.py). Hedefi YZ'nin hesabı olan kuyruk kaydı FCM'e gitmiyor, YZ'ye
+veriliyor; YZ'nin yanıtı da kuyruğa normal bir mesaj bildirimi olarak düşüyor.
+
 ÇALIŞTIRMA: README.md.
 """
 from __future__ import annotations
@@ -46,11 +50,13 @@ import requests
 import bildirim as B
 import erisim
 import ortam as env_dosyasi
+import yz as Y
 
-SURUM = '2.0'
+SURUM = '2.1'
 VARSAYILAN_DB = 'https://meridyen-830fb-default-rtdb.europe-west1.firebasedatabase.app'
 VARSAYILAN_PROJE = 'meridyen-830fb'
 NABIZ_YOLU = 'sistem/bildirimSunucusu'
+YZ_NABIZ_YOLU = 'yapay/nabiz'
 KAPSAMLAR = [
     'https://www.googleapis.com/auth/firebase.database',
     'https://www.googleapis.com/auth/userinfo.email',
@@ -222,6 +228,14 @@ class Veritabani:
     def yaz(self, yol, deger):
         self._istek('PUT', yol, json_=deger, params={'print': 'silent'})
 
+    def guncelle(self, yol, yollar):
+        """Çok yollu güncelleme (PATCH): ya hepsi yazılır ya hiçbiri. None silme demek."""
+        self._istek('PATCH', yol, json_=yollar, params={'print': 'silent'})
+
+    def sorgu(self, yol, params):
+        """Sorgulu okuma: orderBy (JSON tırnaklı), limitToLast …"""
+        return self._istek('GET', yol, params=params).json()
+
     def sil(self, yol):
         self._istek('DELETE', yol, params={'print': 'silent'})
 
@@ -289,7 +303,9 @@ class Sunucu:
         self._sahiplik = ({}, -1e9)
         self._sinirli = {}
         self.sayac = dict(alinan=0, gonderilen=0, basarisiz=0, olu_belirtec=0,
-                          devredilen=0, eski=0, hatali=0, hiz_siniri=0, yeniden_deneme=0)
+                          devredilen=0, eski=0, hatali=0, hiz_siniri=0, yeniden_deneme=0, yz=0)
+        self.yz = None                  # Y.YapayZeka; YZ_ANAHTAR yoksa kapalı
+        self.yz_durum = 'kapalı'
 
     # ---- yardımcılar ----
 
@@ -358,7 +374,13 @@ class Sunucu:
             'dil': 'python',
             'kimlik': self.kimlik,
             'surum': SURUM,
+            'yz': self.yz_durum,
         })
+        if self.yz is not None and self.yz.uid:
+            try:
+                self.db.yaz(YZ_NABIZ_YOLU, self.yz.nabiz())
+            except Exception as e:
+                self._sinirli_gunluk('yz-nabiz', 'YZ nabzı yazılamadı: %s', e)
         deger = self.db.oku(NABIZ_YOLU + '/nabiz')
         t1 = time.time() * 1000
         m1 = time.monotonic() * 1000
@@ -558,6 +580,8 @@ class Sunucu:
             return self.db.sil(yol)
 
         hedef = kayit['hedef']
+        if self.yz is not None and hedef == self.yz.uid:
+            return self._yz_isle(yol, kayit)
         cihazlar = self.db.oku('cihazlar/' + hedef) or {}
         isler, devredilen = B.mesajlari_kur(
             kayit, cihazlar, anahtar, self._sahiplik_haritasi(),
@@ -610,6 +634,48 @@ class Sunucu:
                         B.EN_COK_DENEME, anahtar)
         return self.db.sil(yol)
 
+    # ---- yapay zekâ ----
+
+    def yz_hazirla(self):
+        """YZ hesabını kur. Ağ yoksa sonra yeniden denenir; ad çakışmasında YZ kapanır."""
+        if self.yz is None or self.yz.uid:
+            return
+        try:
+            self.yz.kur()
+            self.yz_durum = 'açık'
+        except Y.YzHatasi as e:
+            log.error('YZ kapatıldı: %s', e)
+            self.yz, self.yz_durum = None, 'hata: %s' % str(e)[:120]
+        except Exception as e:
+            self._sinirli_gunluk('yz-kur', 'YZ hesabı kurulamadı (%s); yeniden denenecek', e)
+
+    def _yz_isle(self, yol, kayit):
+        """Hedefi YZ olan kuyruk kaydı: FCM yok, yanıt üretilir.
+
+        Hata yükselirse isle() kaydı geri çekilmeyle yeniden dener; YZ işi
+        kendi "işlendi" işaretiyle korunduğu için yeniden deneme ikinci yanıt
+        üretmez."""
+        if not self.yz.uid:
+            raise RuntimeError('YZ henüz hazır değil')
+        if B.cagri_mi(kayit):
+            log.info('YZ aranamaz; çağrı kaydı atıldı')
+            return self.db.sil(yol)
+        # Yanıt üretmek FCM'den uzun sürebilir: kirayı YZ'nin süresine uzat.
+        self.db.yaz(yol + '/isleyen/bitis', int(self.sunucu_simdi() + Y.KIRA_MS))
+        sonuc = self.yz.sohbet_isle(kayit)
+        self._say('yz')
+        log.info('YZ: %s', sonuc)
+        return self.db.sil(yol)
+
+    def _yz_dongusu(self):
+        while not self.dur.is_set() and self.yz is not None and not self.yz.uid:
+            self.yz_hazirla()
+            if self.yz is None or self.yz.uid:
+                break
+            self.dur.wait(30)
+        if self.yz is not None and self.yz.uid:
+            self.yz.dongu()
+
     # ---- ana döngü ----
 
     def _bekci(self):
@@ -627,6 +693,8 @@ class Sunucu:
             log.info('kapanıyor…')
         self.dur.set()
         self.zil.set()
+        if self.yz is not None:
+            self.yz.dur.set()
         # Akış bağlantısını kapatmak, okuyan iş parçacığının tuttuğu kilidi
         # bekleyebiliyor. Bunu sinyal işleyicisinde (ana iş parçacığı) yapmak
         # kapanışı 90 sn'ye kadar kilitliyordu — sınamada ölçüldü. Ayrı ve
@@ -644,6 +712,10 @@ class Sunucu:
     def calistir(self):
         log.info('Meridyen bildirim sunucusu %s başladı. kimlik=%s kuyruk=%s%s', SURUM, self.kimlik,
                  self.kuyruk, ' (tek sefer)' if self.ayar.tek_sefer else '')
+        if self.yz is None:
+            log.info('YZ kapalı (YZ_ANAHTAR yok ya da YZ_KAPALI=1); yalnız bildirim')
+        else:
+            self.yz_hazirla()
         try:
             self.nabiz_at()
             log.info('veritabanına ulaşıldı; saat farkı %+d ms', self.fark_ms)
@@ -657,6 +729,8 @@ class Sunucu:
         threading.Thread(target=self._bekci, name='bekci', daemon=True).start()
         if not self.ayar.akis_kapali:
             threading.Thread(target=self._akis_dongusu, name='akis', daemon=True).start()
+        if self.yz is not None:
+            threading.Thread(target=self._yz_dongusu, name='yz', daemon=True).start()
         self.zil.set()
         while not self.dur.is_set():
             self.son_dongu = time.monotonic()
@@ -680,6 +754,11 @@ class Sunucu:
 
     def _tek_sefer(self):
         """Kuyruğu boşalt ve çık (zamanlanmış görevle çalıştırmak için)."""
+        if self.yz is not None and self.yz.uid:
+            try:
+                self.yz.etiketleri_tara()
+            except Exception as e:
+                log.warning('YZ etiket taraması düştü: %s', e)
         son = time.monotonic() + 600
         while time.monotonic() < son and not self.dur.is_set():
             try:
@@ -721,6 +800,8 @@ class Sunucu:
             'kurulumHatasi': self.kurulum_hatasi,
             'baskaSunucu': self.cakisma,
             'sayac': sayac,
+            'yz': None if self.yz is None else dict(self.yz.nabiz(), nabiz=None),
+            'yzDurum': self.yz_durum,
         }
 
     def saglik_ucunu_ac(self):
@@ -773,6 +854,11 @@ def main():
         log.info('ayarlar okundu: %s', okunan)
     ayar, db, fcm = kur()
     s = Sunucu(ayar, db, fcm, os.environ.get('MERIDYEN_KIMLIK') or kimlik_al(ayar.kimlik_dosyasi))
+    yz_ayar = Y.Ayar(os.environ)
+    if yz_ayar.acik:
+        model = Y.Gemini(yz_ayar.anahtar, yz_ayar.model, yz_ayar.url)
+        s.yz = Y.YapayZeka(yz_ayar, db, model, s.sunucu_simdi, s.kimlik)
+        s.yz_durum = 'kuruluyor'
     signal.signal(signal.SIGTERM, s.durdur)
     signal.signal(signal.SIGINT, s.durdur)
     s.saglik_ucunu_ac()

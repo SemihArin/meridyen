@@ -2111,6 +2111,8 @@ font-variant-numeric:tabular-nums}
 .izleme-odasi .durum-etiketi{display:none}
 .izleme-odasi .okunmamis-ayrac{display:none}
 .izleme-odasi #sesliAra,.izleme-odasi #goruntuluAra{display:none}
+/* Meridyen YZ (bot hesabı) aranamıyor: arama düğmeleri yok. */
+.bot-sohbet #sesliAra,.bot-sohbet #goruntuluAra{display:none}
 
 .yazma{border-top:1px solid var(--ayrac);background:var(--zemin);padding:var(--b-2);padding-bottom:max(var(--b-2),env(safe-area-inset-bottom));flex:none}
 
@@ -14841,6 +14843,8 @@ function durumumuYaz(){
 async function aramaBaslat(tur){
   if (odaIzleme) return bildir('Bu oda yalnız izleme içindir.');
   if (!aktifSohbet) return bildir('Önce bir kişi seç.');
+  /* Sunucudaki YZ çağrı kaydını atıyor: arama boşuna çalıp zaman aşımına düşerdi. */
+  if (aktifSohbet.bot) return bildir('Meridyen yapay zekâ; onu arayamazsın, yazabilirsin.');
   if (pc || gelenCagri) return bildir('Zaten bir arama var.');
   if (!navigator.mediaDevices) return bildir('Bu tarayıcı aramayı desteklemiyor (HTTPS gerekir).');
 
@@ -17325,9 +17329,11 @@ function profilAc(uid){
   $('#keAd').textContent = p.ad || 'Bilinmeyen';
   $('#keKullanici').textContent = p.kullanici ? '@' + p.kullanici : '';
   const c = $('#keCevrim');
-  c.textContent = varlikSeti[uid] ? 'çevrimiçi' : 'çevrimdışı';
-  c.classList.toggle('acikDurum', !!varlikSeti[uid]);
+  c.textContent = p.bot ? 'yapay zekâ' : (varlikSeti[uid] ? 'çevrimiçi' : 'çevrimdışı');
+  c.classList.toggle('acikDurum', !p.bot && !!varlikSeti[uid]);
   $('#keDurum').textContent = p.durum || 'Durum yazmamış.';
+  /* YZ aranamaz: kişi ekranındaki arama düğmeleri de yok. */
+  ['#keSesli', '#keGoruntulu'].forEach(s => { const d = $(s); if (d) d.classList.toggle('gizli', !!p.bot); });
 
   keMedyaCiz(uid);
   yiginAc('kisi');
@@ -18047,6 +18053,7 @@ let odaIzleme = false;
 function izlemeKipiUygula(profil){
   const bolme = $('#sohbetBolme');
   if (bolme) bolme.classList.toggle('izleme-odasi', odaIzleme);
+  if (bolme) bolme.classList.toggle('bot-sohbet', !odaIzleme && !!(profil && profil.bot));
   const serit = $('#izlemeSerit');
   if (serit) {
     serit.classList.toggle('gizli', !odaIzleme);
@@ -18103,7 +18110,8 @@ async function sohbetAc(uid){
      değil, o oda açılır — iki yapay zekânın kendi aralarındaki konuşma.
      Yazma alanı kapalı; kimse karışamıyor. */
   odaIzleme = !!(profil && profil.oda);
-  aktifSohbet = { uid, sid: odaIzleme ? profil.oda : sohbetKimlik(ben.uid, uid), oda: odaIzleme };
+  aktifSohbet = { uid, sid: odaIzleme ? profil.oda : sohbetKimlik(ben.uid, uid), oda: odaIzleme,
+                  bot: !!(profil && profil.bot) };
   izlemeKipiUygula(profil);
   duvarUygula(aktifSohbet.sid);
   // WhatsApp'taki "okunmamış mesajlar" ayracı: sohbeti AÇARKEN okunmuşluk
@@ -18319,6 +18327,12 @@ function karsiDurumCiz(){
   const el = $('#karsiDurum');
   if (odaIzleme) {                       // odada "çevrimiçi/çevrimdışı" anlamsız
     el.textContent = 'izleme odası';
+    el.classList.remove('acik');
+    avatarKur($('#karsiAvatar'), aktifSohbet.uid, $('#karsiAd').textContent);
+    return;
+  }
+  if (aktifSohbet.bot) {                  // YZ'nin varlık kaydı yok; hep "çevrimdışı" görünmesin
+    el.textContent = 'yapay zekâ';
     el.classList.remove('acik');
     avatarKur($('#karsiAvatar'), aktifSohbet.uid, $('#karsiAd').textContent);
     return;
