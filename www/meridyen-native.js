@@ -750,6 +750,19 @@
     } catch (e) { return Promise.resolve(false); }
   };
 
+  /* HEIC/HEIF gibi WebView'ın çözemediği görselleri Android'in çözücüsüyle
+     JPEG'e çevirir. base64: dosyanın baytları (data: öneki olmadan).
+     Döner: "data:image/jpeg;base64,…" ya da null. */
+  K.gorselJpegVar = !!(yerli && IP && typeof IP.gorselJpeg === 'function');
+  K.gorselJpeg = function (base64, enBuyuk) {
+    if (!K.gorselJpegVar) return Promise.resolve(null);
+    try {
+      return IP.gorselJpeg({ veri: base64, enBuyuk: enBuyuk || 2400 })
+        .then(function (s) { return (s && s.veri) || null; })
+        .catch(function () { return null; });
+    } catch (e) { return Promise.resolve(null); }
+  };
+
   K.pilIzniIste = function () {
     if (!yerli || typeof IP.pilIzniIste !== 'function') return Promise.resolve({ muaf: true });
     try {

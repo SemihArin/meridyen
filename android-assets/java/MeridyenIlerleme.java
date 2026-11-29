@@ -659,6 +659,42 @@ public class MeridyenIlerleme extends Plugin {
         call.resolve(s);
     }
 
+    /* ================= GÖRSEL ÇÖZME (HEIC/HEIF) =================
+       WebView (Chromium) HEIC/HEIF çözemiyor; Samsung/Xiaomi kameraları
+       "yüksek verimli fotoğraf" açıkken bu biçimde çekiyor ve paylaşımda
+       "Dosya okunamadı" çıkıyordu. Android 9+ ImageDecoder bu biçimleri (ve
+       EXIF yönünü) kendisi çözüyor: dosyanın baytlarını alıp uzun kenarı
+       sınırlanmış bir JPEG döndürüyoruz. Eklenti yöntemleri ana iş parçacığında
+       değil, Capacitor'ın kendi iş parçacığında çalışıyor. */
+    @PluginMethod
+    public void gorselJpeg(PluginCall call) {
+        String veri = call.getString("veri");
+        int enBuyuk = call.getInt("enBuyuk", 2400);
+        if (veri == null || veri.isEmpty()) { call.reject("veri yok"); return; }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) { call.reject("Android 9 öncesinde bu biçim çözülemiyor"); return; }
+        try {
+            byte[] baytlar = android.util.Base64.decode(veri, android.util.Base64.DEFAULT);
+            android.graphics.ImageDecoder.Source kaynak =
+                    android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(baytlar));
+            final int sinir = Math.max(64, enBuyuk);
+            android.graphics.Bitmap bmp = android.graphics.ImageDecoder.decodeBitmap(kaynak, (cozucu, bilgi, k) -> {
+                int g = bilgi.getSize().getWidth(), y = bilgi.getSize().getHeight();
+                float oran = Math.min(1f, (float) sinir / Math.max(g, y));
+                if (oran < 1f) cozucu.setTargetSize(Math.max(1, Math.round(g * oran)), Math.max(1, Math.round(y * oran)));
+                cozucu.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+            java.io.ByteArrayOutputStream cikti = new java.io.ByteArrayOutputStream();
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, cikti);
+            bmp.recycle();
+            JSObject s = new JSObject();
+            s.put("veri", "data:image/jpeg;base64," +
+                    android.util.Base64.encodeToString(cikti.toByteArray(), android.util.Base64.NO_WRAP));
+            call.resolve(s);
+        } catch (Throwable e) {
+            call.reject("görsel çözülemedi: " + e.getMessage());
+        }
+    }
+
     @PluginMethod
     public void pilIzniIste(PluginCall call) {
         boolean muaf = pilMuafMi();

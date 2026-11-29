@@ -8648,7 +8648,7 @@ $('#ayarFotoGirdi').addEventListener('change', async (e) => {
     ayarUyariGoster('');
     profilKaydetGecikmeli(0);
   } catch (err) {
-    ayarUyariGoster('Görsel okunamadı.');
+    ayarUyariGoster(dosyaHataMetni(err, dosya));
   } finally {
     yuklemeBitir();
   }
@@ -13512,7 +13512,8 @@ $('#paylasDosya').addEventListener('change', async (e) => {
       $('#paylasGorsel').src = hazir.kucuk || '';
       $('#paylasOnizleme').classList.remove('gizli');
       $('#paylasOnizleme').classList.add('video');
-    } else if (dosya.type.startsWith('image/')) {
+    } else if (gorselMi(dosya)) {
+      if (!boyutSinirTamam(dosya)) return;
       const tam = await gorselSikistir(dosya, 1400, 800 * 1024);
       const kucuk = await gorselSikistir(dosya, 600, 90 * 1024);
       akisEk = { tam, kucuk };
@@ -13523,7 +13524,8 @@ $('#paylasDosya').addEventListener('change', async (e) => {
       bildir('Yalnız görsel ve video paylaşabilirsin.');
     }
   } catch (err) {
-    bildir('Dosya okunamadı.');
+    console.error(err);
+    bildir(dosyaHataMetni(err, dosya), 7000);
   } finally {
     yuklemeBitir();
     paylasDurumu();
@@ -16034,7 +16036,8 @@ async function hikayeDosyaSec(dosya){
       v.src = hoOnizlemeAdres;
       v.classList.add('gor'); v.play().catch(() => {});
       $('#hoGorsel').classList.remove('gor');
-    } else if (dosya.type.startsWith('image/')) {
+    } else if (gorselMi(dosya)) {
+      if (!boyutSinirTamam(dosya)) return;
       /* Hikaye tam ekran görünüyor: gönderiden biraz daha büyük sınır. */
       const tam = await gorselSikistir(dosya, 1600, 900 * 1024);
       const kucuk = await gorselSikistir(dosya, 600, 90 * 1024);
@@ -16051,7 +16054,8 @@ async function hikayeDosyaSec(dosya){
     hoRenkleriCiz();
     hoYaziCiz();
   } catch (e) {
-    bildir('Dosya okunamadı.');
+    console.error(e);
+    bildir(dosyaHataMetni(e, dosya), 7000);
   } finally { yuklemeBitir(); }
 }
 
@@ -20021,7 +20025,7 @@ async function ekleriAl(liste){
   yuklemeGoster(true);
   for (const dosya of dosyalar) {
     try {
-      if (dosya.type.startsWith('image/')) {
+      if (gorselMi(dosya)) {
         /* Görsel dalı boyut sınırını atlıyordu: 1 GB'lık bir TIFF doğrudan
            FileReader'a gidip sekmeyi düşürebiliyordu. */
         if (!boyutSinirTamam(dosya)) continue;
@@ -20041,7 +20045,7 @@ async function ekleriAl(liste){
       }
     } catch (e) {
       console.error(e);
-      bildir(dosya.name + ' okunamadı.');
+      bildir(dosyaHataMetni(e, dosya), 7000);
     }
   }
   yuklemeBitir();
@@ -22116,14 +22120,83 @@ function dosyaOku(dosya){
     catch (e) { bitir(); red(new Error('okuma başlatılamadı: ' + ((e && e.message) || e))); }
   });
 }
-async function gorselSikistir(dosya, enBuyukKenar, hedefBayt){
-  const veri = await dosyaOku(dosya);
-  const img = await new Promise((coz, red) => {
+/* ================= GÖRSELİ ÇÖZME =================
+   Paylaşımda "Dosya okunamadı" çıkıyordu. Görsel önce bütünüyle base64'e
+   çevrilip <img>'e veriliyordu; telefonlarda üç yerde düşüyordu:
+     - HEIC/HEIF (Samsung/Xiaomi "yüksek verimli fotoğraf"): WebView
+       çözemiyor → görsel açılamadı.
+     - Büyük fotoğraf: 10-20 MB'ı base64 metne çevirmek belleği zorluyordu.
+     - Türü boş gelen dosya (bazı galeri seçicileri): "görsel" sayılmıyordu.
+   Sıra: createImageBitmap (dosyadan doğrudan, EXIF yönüyle) → blob adresli
+   <img> → APK'da Android'in kendi çözücüsü (HEIC/HEIF, Android 9+).
+   Hata, kullanıcıya gerçek sebebiyle söyleniyor. */
+const GORSEL_UZANTI = /\.(jpe?g|png|gif|webp|avif|bmp|heic|heif)$/i;
+function gorselMi(dosya){
+  if (!dosya) return false;
+  if (dosya.type && dosya.type.startsWith('image/')) return true;
+  /* Bazı galeri seçicileri HEIC'i türsüz ya da octet-stream diye veriyor. */
+  return (!dosya.type || dosya.type === 'application/octet-stream') && GORSEL_UZANTI.test(dosya.name || '');
+}
+function heicMi(dosya){
+  return /image\/hei[cf]/i.test((dosya && dosya.type) || '') || /\.hei[cf]$/i.test((dosya && dosya.name) || '');
+}
+function gorselHatasi(dosya, neden){
+  const e = new Error(neden || 'görsel açılamadı');
+  e.kullaniciMetni = heicMi(dosya)
+    ? 'Bu fotoğraf HEIC biçiminde ve bu cihazda açılamadı. Kamera ayarlarından "Yüksek verimli fotoğraf"ı kapatıp yeniden dene ya da fotoğrafı JPEG olarak paylaş.'
+    : 'Bu görsel açılamadı (bozuk ya da desteklenmeyen bir biçim olabilir).';
+  return e;
+}
+/* Kullanıcıya gösterilecek metin: dosya erişimi reddi, çözülemeyen görsel… */
+function dosyaHataMetni(e, dosya){
+  if (e && e.kullaniciMetni) return e.kullaniciMetni;
+  const ad = (dosya && dosya.name) ? dosya.name + ': ' : '';
+  const n = (e && e.message) || (e && e.name) || '';
+  if (/NotReadable|NotFound|Security|okuma|okunamad/i.test(((e && e.name) || '') + ' ' + n)) {
+    return ad + 'telefon dosyaya erişim vermedi. Bulutta duran bir fotoğrafsa önce cihaza indir, sonra yeniden seç.';
+  }
+  return ad + 'dosya okunamadı' + (n ? ' (' + n + ')' : '') + '.';
+}
+function resmeYukle(adres){
+  return new Promise((coz) => {
     const i = new Image();
     i.onload = () => coz(i);
-    i.onerror = () => red(new Error('görsel açılamadı'));
-    i.src = veri;
+    i.onerror = () => coz(null);
+    i.src = adres;
   });
+}
+/* Aynı dosya üst üste (tam + küçük) sıkıştırılıyor: bir kez çöz. */
+const gorselCozumKes = new WeakMap();
+function gorselCoz(dosya){
+  if (gorselCozumKes.has(dosya)) return gorselCozumKes.get(dosya);
+  const soz = (async () => {
+    if (typeof createImageBitmap === 'function') {
+      try { return await createImageBitmap(dosya, { imageOrientation: 'from-image' }); } catch (e) {}
+    }
+    let adres = null;
+    try { adres = URL.createObjectURL(dosya); } catch (e) {}
+    if (adres) {
+      const img = await resmeYukle(adres);
+      setTimeout(() => { try { URL.revokeObjectURL(adres); } catch (e) {} }, 0);
+      if (img && img.naturalWidth) return img;
+    }
+    /* APK: Android'in çözücüsü (WebView'ın çözemediği HEIC/HEIF). Dosyayı
+       okumak burada gerekiyor; erişim reddi dosyaHataMetni'ne düşer. */
+    if (window.MeridyenKopru && window.MeridyenKopru.gorselJpegVar) {
+      const veri = await dosyaOku(dosya);
+      const jpeg = await window.MeridyenKopru.gorselJpeg(String(veri).slice(String(veri).indexOf(',') + 1), 2400);
+      const img = jpeg ? await resmeYukle(jpeg) : null;
+      if (img && img.naturalWidth) return img;
+    }
+    throw gorselHatasi(dosya);
+  })();
+  gorselCozumKes.set(dosya, soz);
+  soz.catch(() => gorselCozumKes.delete(dosya));
+  return soz;
+}
+
+async function gorselSikistir(dosya, enBuyukKenar, hedefBayt){
+  const img = await gorselCoz(dosya);
   let g = img.width, y = img.height;
   const oran = Math.min(1, enBuyukKenar / Math.max(g, y));
   g = Math.round(g * oran); y = Math.round(y * oran);
