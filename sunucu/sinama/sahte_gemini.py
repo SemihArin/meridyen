@@ -9,7 +9,7 @@ Son kullanıcı mesajındaki sözcük yanıtı belirliyor:
   not: <x>    "notlar": [<x>]
   (diğer)     {"yanit": "Yanıt: <son satır>", "notlar": [], "kisi": {...}}
 Anahtara göre: GECERSIZKEY → 400 API_KEY_INVALID; LIMITKEY → 429 (dakikalık, 30 sn);
-GUNLUKKEY → 429 (günlük kota).
+GUNLUKKEY → 429 (günlük kota); BEARERKEY → yalnız Authorization: Bearer ile kabul (x-goog-api-key'e 401).
 Benlik isteği (sistem metninde "kimlik metnini yeniden yazacaksın"): {"metin": ...}
 Her isteği (anahtar, model, sistem, içerik) saklar.
 """
@@ -30,7 +30,11 @@ class SahteGemini:
         class Isleyici(BaseHTTPRequestHandler):
             def do_POST(self):
                 govde = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
-                kod, yanit = sahte._karar(self.path, self.headers.get('x-goog-api-key'), govde)
+                yetki = self.headers.get('Authorization') or ''
+                bearer = yetki[7:] if yetki.startswith('Bearer ') else None
+                kip = 'bearer' if bearer is not None else 'anahtar'
+                kod, yanit = sahte._karar(self.path, bearer if bearer is not None else self.headers.get('x-goog-api-key'),
+                                          govde, kip)
                 veri = json.dumps(yanit, ensure_ascii=False).encode()
                 self.send_response(kod)
                 self.send_header('Content-Type', 'application/json')
@@ -50,16 +54,21 @@ class SahteGemini:
         return 200, {'candidates': [{'content': {'role': 'model', 'parts': [{'text': t}]},
                                      'finishReason': 'STOP'}]}
 
-    def _karar(self, yol, anahtar, govde):
+    def _karar(self, yol, anahtar, govde, kip='anahtar'):
         sistem = govde['systemInstruction']['parts'][0]['text']
         icerik = govde['contents']
         son = icerik[-1]['parts'][0]['text'] if icerik else ''
         with self.kilit:
-            self.istekler.append({'yol': yol, 'anahtar': anahtar, 'sistem': sistem, 'icerik': icerik,
+            self.istekler.append({'yol': yol, 'anahtar': anahtar, 'kip': kip, 'sistem': sistem, 'icerik': icerik,
                                   'ayar': govde.get('generationConfig')})
             n = self._sayac[son] = self._sayac.get(son, 0) + 1
         # Anahtara göre (havuz sınaması): Google'ın gerçek hata biçimleriyle
         a = anahtar or ''
+        if 'BEARERKEY' in a and kip != 'bearer':
+            return 401, {'error': {'code': 401, 'status': 'UNAUTHENTICATED',
+                                   'message': 'Request had invalid authentication credentials. Expected OAuth 2 access token.',
+                                   'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                                                'reason': 'ACCESS_TOKEN_TYPE_UNSUPPORTED'}]}}
         if 'GECERSIZKEY' in a:
             return 400, {'error': {'code': 400, 'status': 'INVALID_ARGUMENT',
                                    'message': 'API key not valid. Please pass a valid API key.',

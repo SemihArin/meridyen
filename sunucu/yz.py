@@ -430,7 +430,9 @@ class Gemini:
         return self.cagir(self.anahtar, self.model, sistem, icerik, **k)
 
     def cagir(self, anahtar: str, model: str, sistem: str, icerik: list, *, json_cikti=True, en_cok=1024,
-              sicaklik=0.8) -> str:
+              sicaklik=0.8, kip='anahtar') -> str:
+        """kip: 'anahtar' → x-goog-api-key başlığı (klasik AIza… ve yeni AQ.… anahtarlar);
+        'bearer' → Authorization: Bearer (anahtar adresine hiç konmaz)."""
         govde = {
             'systemInstruction': {'parts': [{'text': sistem}]},
             'contents': icerik,
@@ -441,7 +443,8 @@ class Gemini:
         url = '%s/v1beta/models/%s:generateContent' % (self.taban, model)
         try:
             y = self._oturum().post(url, json=govde, timeout=self.zaman_asimi,
-                                    headers={'x-goog-api-key': anahtar})
+                                    headers=({'Authorization': 'Bearer ' + anahtar} if kip == 'bearer'
+                                             else {'x-goog-api-key': anahtar}))
         except requests.RequestException as e:
             raise YzHatasi('ağ: %s' % type(e).__name__, gecici=True, tur='gecici')
         if y.status_code != 200:

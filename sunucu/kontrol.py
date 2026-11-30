@@ -456,9 +456,9 @@ SAYFA = """<!doctype html>
     <div class="havuz-alt">
       <form class="dikey" id="anahtarFormu" autocomplete="off">
         <h3>Anahtar ekle</h3>
-        <label for="anahtarMetin">Gemini API anahtar(lar)ı — her satıra bir tane</label>
+        <label for="anahtarMetin">Gemini API anahtar(lar)ı — her satıra bir tane (AQ.… ya da AIza…)</label>
         <textarea id="anahtarMetin" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
-          placeholder="AIza…"></textarea>
+          placeholder="AQ.Ab8…"></textarea>
         <label for="anahtarAd">Ad (isteğe bağlı, ör. “ikinci hesap”)</label>
         <input id="anahtarAd" maxlength="60">
         <label class="secim"><input type="checkbox" id="anahtarSina" checked> eklerken sına</label>
@@ -843,7 +843,7 @@ JS = r"""(() => {
       li.append(el('div', 'olcu', 'istek ' + a.istek + ' · başarılı ' + a.basari + ' · kota ' + a.sinir +
         ' · hata ' + a.hata + ' · son kullanım ' + once(a.sonKullanim) +
         (a.sonSureMs != null ? ' · ' + (a.sonSureMs / 1000).toFixed(1) + ' sn' : '') +
-        (a.ortam ? ' · .env\'den' : '')));
+        (a.kip === 'bearer' ? ' · Bearer ile' : '') + (a.ortam ? ' · .env\'den' : '')));
       if (a.sonHata && a.durum !== 'hazir') li.append(el('div', 'sonhata', a.sonHata));
       const ey = el('div', 'eylemler');
       const sina = el('button', 'dugme', 'Sına');

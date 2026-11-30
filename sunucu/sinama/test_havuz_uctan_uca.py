@@ -32,6 +32,8 @@ LIMIT = 'AIzaSyLIMITKEY_cccccccccccccccccccc03'
 GEC = 'AIzaSyGECERSIZKEY_dddddddddddddddddd04'
 GUN = 'AIzaSyGUNLUKKEY_eeeeeeeeeeeeeeeeeeee05'
 HEPSI = (IYI1, IYI2, LIMIT, GEC, GUN)
+AQ1 = 'AQ.Ab8RN6KqYENIBICIM' + 'Zx' * 20 + '.dE-f_9'          # yeni biçim, x-goog-api-key ile
+AQ2 = 'AQ.Ab8BEARERKEY' + 'Qw' * 24 + '.Zz'                    # yeni biçim, yalnız Bearer kabul
 
 
 def senaryolar(emu, fcm, gem, gecici):
@@ -165,6 +167,36 @@ def senaryolar(emu, fcm, gem, gecici):
     ok('sayfa uçlarında tam anahtar YOK', not any(a in sayfa for a in HEPSI))
     ok('oturumsuz havuz 401', requests.get(taban[0] + '/kontrol/havuz').status_code == 401)
     ok('CSRF başlığı olmadan ekleme 403', o.post(taban[0] + '/kontrol/eylem', json={'eylem': 'anahtar-ekle', 'anahtarlar': IYI1}).status_code == 403)
+
+    print('\n[8] yeni biçim anahtarlar (AQ.…)')
+    for a in (IYI1, IYI2, LIMIT, GUN):          # yalnız yeni anahtarlar kalsın
+        eylem(eylem='anahtar-sil', id=kid[m(a)])
+    gem.sifirla()
+    r = eylem(eylem='anahtar-ekle', anahtarlar=AQ1 + '\n' + AQ2, ad='yeni biçim', sina=True)
+    v = r.json()
+    ok('iki AQ. anahtar kabul edildi (biçim hatası yok)', r.status_code == 200 and len(v['eklenen']) == 2 and v['hatali'] == 0, v)
+    ok('ikisi de sınamayı geçti', [x['tamam'] for x in (v.get('sinama') or {}).values()] == [True, True], v.get('sinama'))
+    yollar = [(i['anahtar'], i['kip']) for i in gem.kopya()]
+    ok('AQ1 x-goog-api-key ile gitti', (AQ1, 'anahtar') in yollar and (AQ1, 'bearer') not in yollar, yollar)
+    ok('AQ2 önce başlık (401), sonra Bearer ile', yollar.count((AQ2, 'anahtar')) == 1 and (AQ2, 'bearer') in yollar, yollar)
+    oz = {a['maske']: a for a in havuz()['anahtarlar']}
+    ok('ikisi de hazır; AQ2 için Bearer öğrenildi', oz[m(AQ1)]['durum'] == 'hazir' and oz[m(AQ2)]['durum'] == 'hazir'
+       and oz[m(AQ2)]['kip'] == 'bearer' and oz[m(AQ1)]['kip'] == 'anahtar', {k: (x['durum'], x['kip']) for k, x in oz.items()})
+    gem.sifirla()
+    for i in range(4):
+        yaz('yeni biçim %d' % i)
+        bekle(lambda: (yanitlar()[-1:] or [''])[0] == 'Yanıt: yeni biçim %d' % i, 15)
+    yollar = [(i['anahtar'], i['kip']) for i in gem.kopya()]
+    ok('mesajlar iki AQ. anahtara dağıldı, her biri doğru yolla, deneme kaybı yok',
+       sorted(set(yollar)) == sorted({(AQ1, 'anahtar'), (AQ2, 'bearer')}) and len(yollar) == 4, yollar)
+    ok('AQ. anahtarlar günlükte/sayfada açık değil',
+       not any(a in s.gunluk_metni() for a in (AQ1, AQ2)) and not any(a in json.dumps(havuz()) for a in (AQ1, AQ2)))
+    s.durdur()
+    s = U.SunucuSureci(gecici, emu, fcm, 'h3', ortam).baslat()
+    taban[0] = 'http://127.0.0.1:%d' % s.saglik_port
+    bekle(lambda: 'YZ hazır' in s.gunluk_metni(), 20)
+    giris()
+    ok('yeniden başlatınca Bearer yolu hatırlanıyor', {a['maske']: a['kip'] for a in havuz()['anahtarlar']}.get(m(AQ2)) == 'bearer')
     s.durdur()
 
 

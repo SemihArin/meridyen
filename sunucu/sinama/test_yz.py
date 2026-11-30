@@ -129,6 +129,16 @@ try:
     i = gem.kopya()[-1]
     ok('yol: /v1beta/models/<model>:generateContent', i['yol'] == '/v1beta/models/deneme-model:generateContent', i['yol'])
     ok('anahtar başlıkta (adreste değil)', i['anahtar'] == 'anahtar' and 'key=' not in i['yol'])
+    m.cagir('AQ.Ab8-yeni.bicim', 'deneme-model', 's', [{'role': 'user', 'parts': [{'text': 'x'}]}])
+    ok('AQ. anahtar x-goog-api-key ile', gem.kopya()[-1]['anahtar'] == 'AQ.Ab8-yeni.bicim' and gem.kopya()[-1]['kip'] == 'anahtar')
+    m.cagir('AQ.Ab8BEARERKEY.x', 'deneme-model', 's', [{'role': 'user', 'parts': [{'text': 'x'}]}], kip='bearer')
+    ok('kip=bearer: Authorization: Bearer, adreste yok', gem.kopya()[-1]['kip'] == 'bearer'
+       and gem.kopya()[-1]['anahtar'] == 'AQ.Ab8BEARERKEY.x' and 'key=' not in gem.kopya()[-1]['yol'])
+    try:
+        m.cagir('AQ.Ab8BEARERKEY.x', 'deneme-model', 's', [{'role': 'user', 'parts': [{'text': 'x'}]}])
+        ok('Bearer isteyen anahtar başlıkla 401 vermeli', False)
+    except Y.YzHatasi as e:
+        ok('Bearer isteyen anahtar başlıkla → geçersiz (havuz Bearer dener)', e.tur == 'gecersiz', str(e))
     ok('JSON çıktı isteniyor', i['ayar'].get('responseMimeType') == 'application/json')
     for metin, gecici in (('KALICI403', False), ('GECICI503', True)):
         try:

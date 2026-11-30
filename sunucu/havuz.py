@@ -35,7 +35,10 @@ YOL = 'yapay/ayar/anahtarlar'
 ORTAM_ID = 'ortam'
 SINIR_TABAN, SINIR_TAVAN = 60, 3600
 GUNLUK_TABAN, GUNLUK_TAVAN = 3600, 12 * 3600
-_BICIM = re.compile(r'^[A-Za-z0-9_\-]{20,200}$')
+# Eski biçim "AIza…" (39 harf); yeni biçim "AQ.Ab8…" nokta içeriyor ve daha uzun olabiliyor.
+# Başlığa güvenle konabilecek karakterler: harf, rakam, . _ - ~ + / =  (boşluk/satır sonu yok).
+_BICIM = re.compile(r'^[A-Za-z0-9._~+/=\-]{20,2048}$')
+KIPLER = ('anahtar', 'bearer')       # x-goog-api-key başlığı | Authorization: Bearer
 
 
 # ================= SAF =================
@@ -49,6 +52,11 @@ def maske(anahtar: str) -> str:
 
 def bicim_gecerli(anahtar: str) -> bool:
     return bool(_BICIM.match(str(anahtar or '')))
+
+
+def eski_bicim_mi(anahtar: str) -> bool:
+    """Klasik API anahtarı (AIza…): her zaman x-goog-api-key ile gider, Bearer denenmez."""
+    return str(anahtar or '').startswith('AIza')
 
 
 def anahtar_kimligi(anahtar: str) -> str:
@@ -106,6 +114,7 @@ class AnahtarHavuzu:
         self.kayitlar = {}          # kimlik → {ad, anahtar, acik, eklendi, gecersiz, dinlenmeBitis, sonHata, ortam}
         self.ist = {}               # kimlik → {istek, basari, sinir, hata, sonKullanim, sonSureMs}
         self.ard = {}               # kimlik → üst üste kota takılması
+        self._sira = 0              # her kullanımda artar: sıra zamana değil buna bağlı (aynı ms'de eşitlik olmasın)
         self.yuklendi = False
         if ortam_anahtari:
             self.kayitlar[ORTAM_ID] = {'ad': '.env (YZ_ANAHTAR)', 'anahtar': ortam_anahtari, 'acik': True,
@@ -126,7 +135,7 @@ class AnahtarHavuzu:
                 if kid == ORTAM_ID:
                     # ortam anahtarının yalnız durumu saklanır
                     if ORTAM_ID in self.kayitlar and isinstance(v, dict):
-                        for alan in ('gecersiz', 'dinlenmeBitis', 'sonHata'):
+                        for alan in ('gecersiz', 'dinlenmeBitis', 'sonHata', 'kip'):
                             if alan in v:
                                 self.kayitlar[ORTAM_ID][alan] = v[alan]
                     continue
@@ -134,7 +143,8 @@ class AnahtarHavuzu:
                     self.kayitlar[kid] = {
                         'ad': str(v.get('ad') or '')[:60], 'anahtar': v['anahtar'], 'acik': v.get('acik') is not False,
                         'eklendi': v.get('eklendi'), 'gecersiz': bool(v.get('gecersiz')),
-                        'dinlenmeBitis': v.get('dinlenmeBitis'), 'sonHata': v.get('sonHata'), 'ortam': False}
+                        'dinlenmeBitis': v.get('dinlenmeBitis'), 'sonHata': v.get('sonHata'), 'ortam': False,
+                        'kip': v.get('kip') if v.get('kip') in KIPLER else None}
             self.yuklendi = True
         return len(self.kayitlar)
 
@@ -145,7 +155,8 @@ class AnahtarHavuzu:
         try:
             self.db.guncelle(YOL + '/' + kid, {'gecersiz': True if k.get('gecersiz') else None,
                                                'dinlenmeBitis': k.get('dinlenmeBitis'),
-                                               'sonHata': k.get('sonHata')})
+                                               'sonHata': k.get('sonHata'),
+                                               'kip': k.get('kip') if k.get('kip') in KIPLER else None})
         except Exception as e:
             log.warning('anahtar durumu yazılamadı (%s): %s', kid, e)
 
@@ -220,7 +231,7 @@ class AnahtarHavuzu:
         simdi = self.simdi()
         with self.k:
             hazir = [kid for kid, v in self.kayitlar.items() if durum_adi(v, simdi) == 'hazir']
-            return sorted(hazir, key=lambda kid: (self.ist.get(kid, {}).get('sonKullanim') or 0, kid))
+            return sorted(hazir, key=lambda kid: (self.ist.get(kid, {}).get('sira') or 0, kid))
 
     def _say(self, kid, alan, n=1):
         d = self.ist.setdefault(kid, {'istek': 0, 'basari': 0, 'sinir': 0, 'hata': 0,
@@ -261,6 +272,36 @@ class AnahtarHavuzu:
                 return True
             return hata.tur == 'gecici'       # ağ/5xx: başka anahtarla bir şans daha
 
+    def _cagir(self, kid, anahtar, sistem, icerik, **k):
+        """Anahtarın kimlik doğrulama yoluyla çağır; yol henüz bilinmiyorsa öğren.
+
+        Yeni biçimli anahtarlar (AQ.…) için hangi başlığın gerektiği kesin değil:
+        önce x-goog-api-key, Google "geçersiz/yetkisiz" derse aynı istek bir kez
+        Authorization: Bearer ile. İşleyen yol anahtara yazılır, sonra hep o kullanılır."""
+        from yz import YzHatasi
+        with self.k:
+            kayit = self.kayitlar.get(kid) or {}
+            kip = kayit.get('kip')
+        if kip in KIPLER or eski_bicim_mi(anahtar):
+            return self.cagiran.cagir(anahtar, self.model(), sistem, icerik, kip=kip or 'anahtar', **k)
+        try:
+            metin = self.cagiran.cagir(anahtar, self.model(), sistem, icerik, kip='anahtar', **k)
+            yeni = 'anahtar'
+        except YzHatasi as e:
+            if e.tur != 'gecersiz':
+                raise
+            try:
+                metin = self.cagiran.cagir(anahtar, self.model(), sistem, icerik, kip='bearer', **k)
+            except YzHatasi as e2:
+                raise e if e2.tur == 'gecersiz' else e2
+            yeni = 'bearer'
+        with self.k:
+            if kid in self.kayitlar:
+                self.kayitlar[kid]['kip'] = yeni
+                self._durumu_yaz(kid)
+        log.info('anahtar %s: kimlik doğrulama yolu %s', kid, 'Bearer' if yeni == 'bearer' else 'x-goog-api-key')
+        return metin
+
     def uret(self, sistem, icerik, **k) -> str:
         """Havuzdan anahtar seçip çağır; kotada/geçersizse sıradakine geç."""
         from yz import YzHatasi
@@ -276,9 +317,11 @@ class AnahtarHavuzu:
                 anahtar = self.kayitlar[kid]['anahtar']
                 d = self._say(kid, 'istek')
                 d['sonKullanim'] = int(self.simdi())
+                self._sira += 1
+                d['sira'] = self._sira
             bas = time.monotonic()
             try:
-                metin = self.cagiran.cagir(anahtar, self.model(), sistem, icerik, **k)
+                metin = self._cagir(kid, anahtar, sistem, icerik, **k)
             except YzHatasi as e:
                 son = e
                 devam = self._sonuc_isle(kid, e)
@@ -320,10 +363,12 @@ class AnahtarHavuzu:
             anahtar = k['anahtar']
             d = self._say(kid, 'istek')
             d['sonKullanim'] = int(self.simdi())
+            self._sira += 1
+            d['sira'] = self._sira
         bas = time.monotonic()
         try:
-            self.cagiran.cagir(anahtar, self.model(), 'Yalnız "tamam" yaz.',
-                               [{'role': 'user', 'parts': [{'text': 'sınama'}]}], json_cikti=False, en_cok=16)
+            self._cagir(kid, anahtar, 'Yalnız "tamam" yaz.',
+                        [{'role': 'user', 'parts': [{'text': 'sınama'}]}], json_cikti=False, en_cok=16)
         except YzHatasi as e:
             self._sonuc_isle(kid, e)
             return {'tamam': False, 'tur': e.tur, 'hata': str(e)[:200],
@@ -363,7 +408,8 @@ class AnahtarHavuzu:
                     'dinlenmeBitis': v.get('dinlenmeBitis') if durum_adi(v, simdi) == 'dinleniyor' else None,
                     'sonHata': v.get('sonHata'), 'eklendi': v.get('eklendi'),
                     'istek': d.get('istek', 0), 'basari': d.get('basari', 0), 'sinir': d.get('sinir', 0),
-                    'hata': d.get('hata', 0), 'sonKullanim': d.get('sonKullanim'), 'sonSureMs': d.get('sonSureMs')})
+                    'hata': d.get('hata', 0), 'sonKullanim': d.get('sonKullanim'), 'sonSureMs': d.get('sonSureMs'),
+                    'kip': v.get('kip'), 'bicim': 'AIza' if eski_bicim_mi(v['anahtar']) else 'yeni'})
         sayim = {}
         for x in liste:
             sayim[x['durum']] = sayim.get(x['durum'], 0) + 1

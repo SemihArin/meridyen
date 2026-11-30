@@ -197,8 +197,12 @@ Birden çok Gemini anahtarı bir arada; hepsi kontrol sayfasından yönetiliyor
 - **Kalıcı:** anahtarlar ve durumları `yapay/ayar/anahtarlar`'da (kurallar bu düğümü
   uygulamaya tamamen kapatıyor; yalnız sunucu okur). Kovan'a yeniden yüklemede
   kaybolmaz. Model ve kişi başı saatlik sınır da sayfadan (`yapay/ayar`).
+- **Anahtar biçimi:** yeni Gemini anahtarları `AQ.Ab8…` (noktalı, uzun), eskileri
+  `AIza…`; ikisi de kabul. Yeni biçimde önce `x-goog-api-key` başlığı denenir; Google
+  "yetkisiz" derse aynı istek `Authorization: Bearer` ile tekrarlanır ve işleyen yol
+  anahtar için saklanır (kartta "Bearer ile" yazar). `AIza…` hep başlıkla gider.
 - **Gizlilik:** tam anahtar ne kontrol sayfasına ne günlüğe gider; yalnız maskeli
-  hâli (`AIza…x9Qk`). Anahtarı sayfaya HTTPS üzerinden gir (Kovan linki HTTPS).
+  hâli (`AQ.A…x9Qk`). Anahtarı sayfaya HTTPS üzerinden gir (Kovan linki HTTPS).
 - Hiç anahtar kalmazsa ya da hepsi kotadaysa YZ "şu an toparlayamıyorum" der;
   sessiz kalmaz. Kontrol sayfası en erken hangisinin açılacağını gösterir.
 

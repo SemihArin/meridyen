@@ -77,10 +77,14 @@ class SahteModel:
 
     def __init__(self):
         self.cagrilar = []
+        self.kipler = []
         self.kota_bitti = set()
 
     def cagir(self, anahtar, model, sistem, icerik, **k):
         self.cagrilar.append((anahtar, model))
+        self.kipler.append((anahtar, k.get('kip')))
+        if 'YALNIZBEARER' in anahtar and k.get('kip') != 'bearer':
+            raise Y.YzHatasi('401 UNAUTHENTICATED Expected OAuth 2 access token', tur='gecersiz', kod=401)
         if 'BOZUK' in anahtar:
             raise Y.YzHatasi('400 INVALID_ARGUMENT API key not valid', tur='gecersiz', kod=400)
         if 'KOTA' in anahtar or anahtar in self.kota_bitti:
@@ -103,7 +107,10 @@ def isit(h, etiket):
     """Bu etiketli anahtarı "az önce kullanıldı" yap: sırada en sona düşsün (sıra kesin olsun)."""
     for kid, v in h.kayitlar.items():
         if etiket in v['anahtar']:
-            h._say(kid, 'istek', 0)['sonKullanim'] = h.simdi()
+            h._sira += 1
+            d = h._say(kid, 'istek', 0)
+            d['sonKullanim'] = h.simdi()
+            d['sira'] = h._sira
 
 
 def kur(ortam=''):
@@ -179,6 +186,12 @@ for a, _ in m.cagrilar:
     kullanim[a] = kullanim.get(a, 0) + 1
 ok('9 istek 3 anahtara eşit (3/3/3)', sorted(kullanim.values()) == [3, 3, 3], kullanim)
 ok('model her çağrıda havuzdan', all(md == 'gemini-2.5-flash' for _, md in m.cagrilar))
+db, saat, m, h = kur()
+h.ekle('\n'.join(anahtar('ESIT', i) for i in range(3)))
+for _ in range(6):
+    h.uret('s', [])                 # saat HİÇ ilerlemiyor: aynı milisaniyede 6 istek
+k_ = [a for a, _ in m.cagrilar]
+ok('aynı milisaniyede gelen istekler de eşit dağılıyor (2/2/2)', sorted(k_.count(x) for x in set(k_)) == [2, 2, 2], k_)
 
 db, saat, m, h = kur()
 h.ekle('\n'.join([anahtar('KOTA'), anahtar('BOZUK'), anahtar('IYI')]))
@@ -320,6 +333,49 @@ for _ in range(30):
 ok('yükleme sırasında eklenen anahtar bellekte duruyor', any('YARIS' in v['anahtar'] for v in h.kayitlar.values()),
    [v['anahtar'][-8:] for v in h.kayitlar.values()])
 ok('ve veritabanında', any('YARIS' in v['anahtar'] for v in (db.oku(H.YOL) or {}).values()))
+
+print('yeni biçim anahtarlar (AQ.…)')
+AQ = 'AQ.Ab8RN6Kq' + 'Zx' * 30 + '.dE-f_9'
+AQB = 'AQ.Ab8YALNIZBEARER' + 'Q' * 40 + '.Zz'
+AQX = 'AQ.Ab8BOZUK' + 'W' * 40
+ok('AQ. biçimi (nokta, uzun) kabul', H.bicim_gecerli(AQ) and H.bicim_gecerli('AQ.' + 'a' * 600))
+ok('başlığa zarar verecek karakter reddedilir', not H.bicim_gecerli('AQ.Ab8' + 'x' * 30 + '\r\nX: y')
+   and not H.bicim_gecerli('AQ.Ab8' + 'x' * 30 + ' boşluk') and not H.bicim_gecerli('AQ.' + 'a' * 3000))
+ok('AQ. maskesi', H.maske(AQ) == 'AQ.A…-f_9')
+ok('yapıştırırken noktalar bölünmez', H.satirlara_bol(AQ + '\n' + AQB) == [AQ, AQB])
+ok('eski biçim tanıma', H.eski_bicim_mi('AIzaSyX') and not H.eski_bicim_mi(AQ))
+db, saat, m, h = kur()
+r_ = h.ekle('\n'.join([AQ, AQB]))
+ok('iki AQ. anahtar eklendi', len(r_['eklenen']) == 2 and r_['hatali'] == 0, r_)
+kq = {v['anahtar']: kid for kid, v in h.kayitlar.items()}
+m.kipler.clear()
+ok('AQ. normal: x-goog-api-key ile çalışıyor', h.sina(kq[AQ])['tamam'] and m.kipler == [(AQ, 'anahtar')], m.kipler)
+ok('yolu öğrendi: anahtar', h.kayitlar[kq[AQ]]['kip'] == 'anahtar')
+m.kipler.clear()
+ok('AQ. yalnız Bearer: önce anahtar, sonra Bearer, çalışıyor', h.sina(kq[AQB])['tamam']
+   and m.kipler == [(AQB, 'anahtar'), (AQB, 'bearer')], m.kipler)
+ok('yolu öğrendi: bearer, geçersiz SAYILMADI', h.kayitlar[kq[AQB]]['kip'] == 'bearer' and not h.kayitlar[kq[AQB]].get('gecersiz'))
+ok('öğrenilen yol veritabanında', db.oku(H.YOL + '/' + kq[AQB] + '/kip') == 'bearer')
+m.kipler.clear()
+for _ in range(4):
+    h.uret('s', [])
+ok('sonraki çağrılar tek denemede, doğru yolla', sorted(set(m.kipler)) == sorted({(AQ, 'anahtar'), (AQB, 'bearer')})
+   and len(m.kipler) == 4, m.kipler)
+h4 = H.AnahtarHavuzu(db, saat, m, lambda: 'gemini-2.5-flash')
+h4.yukle()
+ok('yol yeniden başlatmada kalıcı', h4.kayitlar[kq[AQB]]['kip'] == 'bearer')
+ok('özette yol ve biçim', {x['maske']: (x['kip'], x['bicim']) for x in h.ozet()['anahtarlar']}[H.maske(AQB)] == ('bearer', 'yeni'))
+h.ekle(AQX)
+kx = [k for k, v in h.kayitlar.items() if v['anahtar'] == AQX][0]
+m.kipler.clear()
+r_ = h.sina(kx)
+ok('iki yol da reddederse: geçersiz, ASIL (ilk) hata', not r_['tamam'] and h.kayitlar[kx]['gecersiz']
+   and m.kipler == [(AQX, 'anahtar'), (AQX, 'bearer')] and 'API key not valid' in r_['hata'], (m.kipler, r_))
+db, saat, m, h = kur()
+h.ekle(anahtar('BOZUK'))
+m.kipler.clear()
+h.sina(list(h.kayitlar)[0])
+ok('eski biçim (AIza) Bearer\'a hiç düşmez', m.kipler == [(anahtar('BOZUK'), 'anahtar')], m.kipler)
 
 kotu = [a for a, k in T if not k]
 print('\n  %d BAŞARISIZ / %d' % (len(kotu), len(T)) if kotu else '\n  TUMU GECTI (%d)' % len(T))
