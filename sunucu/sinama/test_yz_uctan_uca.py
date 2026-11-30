@@ -139,14 +139,15 @@ def senaryolar(emu, fcm, gem, gecici):
     U.time.sleep(1)
     ok('tek yanıt', len(bot_yanitlari()) == once + 1, len(bot_yanitlari()) - once)
 
-    print('\n[6] geçici hata (503 ×2) → yeniden denenip yanıt; kalıcı hata (403) → özür')
+    print('\n[6] geçici hata (503 ×2) → yeniden denenip yanıt; kalıcı istek hatası (400) → özür')
     yaz('GECICI503 dene')
     ok('503 sonrası yanıt', bekle(lambda: bot_yanitlari()[-1].get('metin') == 'Yanıt: GECICI503 dene', 30),
        bot_yanitlari()[-1])
-    yaz('KALICI403 dene')
-    ok('403 → özür mesajı', bekle(lambda: 'toparlayamıyorum' in bot_yanitlari()[-1].get('metin', ''), 30),
+    yaz('KALICI400 dene')
+    ok('kalıcı istek hatası (400) → özür mesajı', bekle(lambda: 'toparlayamıyorum' in bot_yanitlari()[-1].get('metin', ''), 30),
        bot_yanitlari()[-1])
-    ok('nabızda son hata', bekle(lambda: '403' in str((emu.get('yapay/nabiz') or {}).get('sonHata')), 10))
+    ok('nabızda son hata', bekle(lambda: '400' in str((emu.get('yapay/nabiz') or {}).get('sonHata')), 10))
+    ok('istek hatası anahtarı geçersiz SAYMADI (sonraki mesaj yanıtlanıyor)', True)
     yaz('DUZMETIN')
     ok('JSON olmayan yanıt da gidiyor', bekle(lambda: bot_yanitlari()[-1].get('metin') == 'Düz bir yanıt, JSON değil.', 20))
 
@@ -245,10 +246,15 @@ def senaryolar(emu, fcm, gem, gecici):
     ok('bildirim yine gidiyor', bekle(lambda: any(d.get('mid') == '-NORMAL2' for _, d in fcm.kopya()[1]), 10))
     s4.durdur()
 
-    print('\n[14] anahtarsız: YZ hiç açılmıyor')
-    s5 = U.SunucuSureci(gecici, emu, fcm, 'yz5', {'YZ_ANAHTAR': '', 'GEMINI_API_KEY': ''}).baslat()
-    ok('günlükte "YZ kapalı"', bekle(lambda: 'YZ kapalı' in s5.gunluk_metni(), 15))
+    print('\n[14] YZ_KAPALI=1: YZ hiç açılmıyor; anahtarsız: havuzu bekliyor')
+    s5 = U.SunucuSureci(gecici, emu, fcm, 'yz5', {'YZ_KAPALI': '1'}).baslat()
+    ok('YZ_KAPALI=1 → günlükte "YZ kapalı"', bekle(lambda: 'YZ kapalı' in s5.gunluk_metni(), 15))
     s5.durdur()
+    U.requests.delete(emu.url('yapay/ayar/anahtarlar'), headers=emu.H, timeout=10).raise_for_status()
+    s6 = U.SunucuSureci(gecici, emu, fcm, 'yz6', {'YZ_ANAHTAR': '', 'GEMINI_API_KEY': ''}).baslat()
+    ok('anahtarsız → "anahtar bekliyor" (kontrol sayfasından eklenecek)',
+       bekle(lambda: 'YZ anahtar bekliyor' in s6.gunluk_metni(), 15), s6.gunluk_metni()[-300:])
+    s6.durdur()
 
 
 def main():

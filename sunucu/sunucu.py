@@ -49,6 +49,7 @@ import requests
 
 import bildirim as B
 import erisim
+import havuz as H
 import kontrol as K
 import ortam as env_dosyasi
 import yz as Y
@@ -654,6 +655,14 @@ class Sunucu:
         if self.yz is None or self.yz.uid:
             return
         try:
+            havuz = self.yz.model
+            havuz.yukle()
+            self.yz.ayarlari_yukle()
+            if not havuz.var_mi():
+                if self.yz_durum != 'anahtar bekliyor':
+                    log.info('YZ anahtar bekliyor: kontrol sayfasından (API anahtar havuzu) anahtar ekle')
+                self.yz_durum = 'anahtar bekliyor'
+                return
             self.yz.kur()
             self.yz_durum = 'açık'
         except Y.YzHatasi as e:
@@ -685,7 +694,9 @@ class Sunucu:
             self.yz_hazirla()
             if self.yz is None or self.yz.uid:
                 break
-            self.dur.wait(30)
+            # Kontrol sayfasından anahtar eklenince hemen; yoksa yarım dakikada bir bak.
+            self.yz.uyandir.wait(30)
+            self.yz.uyandir.clear()
         if self.yz is not None and self.yz.uid:
             self.yz.dongu()
 
@@ -726,7 +737,7 @@ class Sunucu:
         log.info('Meridyen bildirim sunucusu %s başladı. kimlik=%s kuyruk=%s%s', SURUM, self.kimlik,
                  self.kuyruk, ' (tek sefer)' if self.ayar.tek_sefer else '')
         if self.yz is None:
-            log.info('YZ kapalı (YZ_ANAHTAR yok ya da YZ_KAPALI=1); yalnız bildirim')
+            log.info('YZ kapalı (YZ_KAPALI=1); yalnız bildirim')
         else:
             self.yz_hazirla()
         try:
@@ -904,9 +915,11 @@ def main():
     ayar, db, fcm = kur()
     s = Sunucu(ayar, db, fcm, os.environ.get('MERIDYEN_KIMLIK') or kimlik_al(ayar.kimlik_dosyasi))
     yz_ayar = Y.Ayar(os.environ)
-    if yz_ayar.acik:
-        model = Y.Gemini(yz_ayar.anahtar, yz_ayar.model, yz_ayar.url)
-        s.yz = Y.YapayZeka(yz_ayar, db, model, s.sunucu_simdi, s.kimlik)
+    if not yz_ayar.kapali:
+        # Anahtarlar havuzda (kontrol sayfasından yönetiliyor); .env'deki YZ_ANAHTAR da üye.
+        havuz = H.AnahtarHavuzu(db, s.sunucu_simdi, Y.Gemini(taban=yz_ayar.url),
+                                lambda: yz_ayar.model, yz_ayar.anahtar)
+        s.yz = Y.YapayZeka(yz_ayar, db, havuz, s.sunucu_simdi, s.kimlik)
         s.yz_durum = 'kuruluyor'
     s.kontrol = K.Kontrol(s, os.environ.get('KONTROL_PAROLA', ''), tampon)
     signal.signal(signal.SIGTERM, s.durdur)

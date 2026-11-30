@@ -213,6 +213,9 @@ jobs:
           "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_yz_uctan_uca.py
           # Kontrol sayfası (/kontrol): parola, oturum, CSRF, deneme sınırı, eylemler
           "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_kontrol_uctan_uca.py
+          # API anahtar havuzu: dağıtım, 429'da geçiş, dinlenme, kalıcılık; sayfadan yönetim
+          "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_havuz.py
+          "$RUNNER_TEMP/sunucu-venv/bin/python" sunucu/sinama/test_havuz_uctan_uca.py
           # Kurulum betiği: geçici kopyada, etkileşimsiz (Linux + Termux benzetimi)
           python3 sunucu/sinama/test_kur.py
 

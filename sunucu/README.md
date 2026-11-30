@@ -172,12 +172,35 @@ adı gönderiliyor, metin yine ayara tabi.
 
 ## Meridyen YZ
 
-**Açmak:** `.env`'e `YZ_ANAHTAR=<Gemini API anahtarı>` yaz (anahtar:
-<https://aistudio.google.com/apikey>), sunucuyu yeniden başlat. İlk açılışta
+**Açmak:** kontrol sayfasında **API anahtar havuzu**na bir Gemini API anahtarı ekle
+(anahtar: <https://aistudio.google.com/apikey>); yeniden başlatma gerekmez. `.env`'e
+`YZ_ANAHTAR=` yazmak da hâlâ çalışır (havuzun bir üyesi olur). İlk açılışta
 `@meridyen` hesabını kendisi açıyor (`profil/<uid>` bot:true, `kullaniciAdlari/meridyen`).
 Uygulamada **Kişi ekle → meridyen** ile sohbet başlıyor; Ayarlar'daki
 "Meridyen ne hatırlıyor?" satırı da hesap açılınca görünüyor. Anahtar yoksa
-sunucu yalnız bildirim sunucusu olarak çalışıyor (eskisi gibi).
+sunucu bildirimleri göndermeye devam ediyor, YZ "anahtar bekliyor" durumunda
+kalıyor; `YZ_KAPALI=1` YZ'yi tamamen kapatır.
+
+### API anahtar havuzu
+
+Birden çok Gemini anahtarı bir arada; hepsi kontrol sayfasından yönetiliyor
+(ekle — birden çoğunu yapıştırabilirsin —, sına, kapat/aç, adlandır, sil).
+
+- **Dağıtım:** her istek en uzun süredir kullanılmayan hazır anahtara gider; yük
+  eşit yayılır (ücretsiz katmanın kotası anahtar başına).
+- **Geçiş:** bir anahtar kotaya takılınca (429) aynı istek hemen sıradakiyle
+  denenir; kullanıcı beklemez.
+- **Dinlenme:** kotalı anahtar Google'ın söylediği süre kadar (yoksa 1 → 2 → 4 dk …
+  en çok 1 sa) dinlenir; günlük kota dolduysa 1 saatten 12 saate kadar.
+- **Geçersiz** (API key not valid / yetkisiz) anahtar devre dışı kalır; yarım saatte
+  bir kendiliğinden yeniden sınanır, düzelirse havuza döner. "Sına" ile hemen.
+- **Kalıcı:** anahtarlar ve durumları `yapay/ayar/anahtarlar`'da (kurallar bu düğümü
+  uygulamaya tamamen kapatıyor; yalnız sunucu okur). Kovan'a yeniden yüklemede
+  kaybolmaz. Model ve kişi başı saatlik sınır da sayfadan (`yapay/ayar`).
+- **Gizlilik:** tam anahtar ne kontrol sayfasına ne günlüğe gider; yalnız maskeli
+  hâli (`AIza…x9Qk`). Anahtarı sayfaya HTTPS üzerinden gir (Kovan linki HTTPS).
+- Hiç anahtar kalmazsa ya da hepsi kotadaysa YZ "şu an toparlayamıyorum" der;
+  sessiz kalmaz. Kontrol sayfası en erken hangisinin açılacağını gösterir.
 
 **Nasıl çalışıyor:** istemci her mesajda olduğu gibi `bildirimKuyrugu`na bir
 kayıt bırakıyor. Hedef YZ'nin hesabıysa kayıt FCM'e değil YZ'ye gidiyor: son
@@ -283,6 +306,8 @@ venv/bin/python sinama/test_uctan_uca.py   # gerçek sunucu süreçleri + verita
 python3 sinama/test_yz.py              # YZ saf mantığı + Gemini istemcisi (sahte sunucuya karşı)
 venv/bin/python sinama/test_yz_uctan_uca.py  # YZ: gerçek sunucu + emülatör + sahte Gemini/FCM
 venv/bin/python sinama/test_kontrol_uctan_uca.py  # kontrol sayfası: giriş, CSRF, eylemler
+python3 sinama/test_havuz.py           # anahtar havuzu: dağıtım, geçiş, dinlenme, kalıcılık, yarış
+venv/bin/python sinama/test_havuz_uctan_uca.py   # havuz: anahtarsız başla, sayfadan ekle, YZ açılsın
 ```
 
 Uçtan uca sınama (Java ve firebase-tools gerekir) gerçek `sunucu.py`

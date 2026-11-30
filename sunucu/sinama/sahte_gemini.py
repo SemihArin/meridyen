@@ -3,10 +3,13 @@
 Son kullanıcı mesajındaki sözcük yanıtı belirliyor:
   GECICI503   aynı metinle ilk 2 istek 503, sonra başarı
   KALICI403   hep 403 (anahtar geçersiz)
+  KALICI400   hep 400 INVALID_ARGUMENT (isteğin kendisi; anahtar suçlanmaz)
   DUZMETIN    JSON olmayan düz metin döner
   YAVAS       yanıt 2,5 sn gecikir
   not: <x>    "notlar": [<x>]
   (diğer)     {"yanit": "Yanıt: <son satır>", "notlar": [], "kisi": {...}}
+Anahtara göre: GECERSIZKEY → 400 API_KEY_INVALID; LIMITKEY → 429 (dakikalık, 30 sn);
+GUNLUKKEY → 429 (günlük kota).
 Benlik isteği (sistem metninde "kimlik metnini yeniden yazacaksın"): {"metin": ...}
 Her isteği (anahtar, model, sistem, içerik) saklar.
 """
@@ -55,6 +58,23 @@ class SahteGemini:
             self.istekler.append({'yol': yol, 'anahtar': anahtar, 'sistem': sistem, 'icerik': icerik,
                                   'ayar': govde.get('generationConfig')})
             n = self._sayac[son] = self._sayac.get(son, 0) + 1
+        # Anahtara göre (havuz sınaması): Google'ın gerçek hata biçimleriyle
+        a = anahtar or ''
+        if 'GECERSIZKEY' in a:
+            return 400, {'error': {'code': 400, 'status': 'INVALID_ARGUMENT',
+                                   'message': 'API key not valid. Please pass a valid API key.',
+                                   'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                                                'reason': 'API_KEY_INVALID', 'domain': 'googleapis.com'}]}}
+        if 'LIMITKEY' in a or 'GUNLUKKEY' in a:
+            gun = 'GUNLUKKEY' in a
+            return 429, {'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED',
+                                   'message': 'You exceeded your current quota.',
+                                   'details': [
+                                       {'@type': 'type.googleapis.com/google.rpc.QuotaFailure', 'violations': [{
+                                           'quotaMetric': 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                                           'quotaId': ('GenerateRequestsPerDayPerProjectPerModel-FreeTier' if gun
+                                                       else 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier')}]},
+                                       {'@type': 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '30s'}]}}
         if 'YAVAS' in son:
             time.sleep(2.5)
         if 'kimlik metnini yeniden yazacaksın' in sistem:
@@ -64,6 +84,9 @@ class SahteGemini:
             return 503, {'error': {'code': 503, 'status': 'UNAVAILABLE', 'message': 'overloaded'}}
         if 'KALICI403' in son:
             return 403, {'error': {'code': 403, 'status': 'PERMISSION_DENIED', 'message': 'API key not valid'}}
+        if 'KALICI400' in son:      # isteğin kendisiyle ilgili kalıcı hata: anahtar SUÇLANMAMALI
+            return 400, {'error': {'code': 400, 'status': 'INVALID_ARGUMENT',
+                                   'message': 'Request contains an invalid argument.'}}
         if 'DUZMETIN' in son:
             return self._metin('Düz bir yanıt, JSON değil.')
         notlar = []

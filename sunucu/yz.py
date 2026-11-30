@@ -46,6 +46,7 @@ log = logging.getLogger('meridyen.yz')
 SURUM = '1.0'
 VARSAYILAN_MODEL = 'gemini-2.5-flash'
 VARSAYILAN_URL = 'https://generativelanguage.googleapis.com'
+MODEL_BICIMI = re.compile(r'^[a-z0-9][a-z0-9.\-]{1,63}$')
 
 GECMIS = 30                 # bağlama giren son mesaj sayısı
 NOT_SINIRI = 60             # kişi başına tutulan en çok not
@@ -350,27 +351,86 @@ def kira_gecerli_mi(deger, kimlik: str, simdi_ms: float) -> bool:
 # ================= MODEL İSTEMCİSİ =================
 
 class YzHatasi(Exception):
-    def __init__(self, mesaj, gecici=False):
+    """tur: 'sinir' (kota/429), 'gunluk' (günlük kota), 'gecersiz' (anahtar geçersiz/yetkisiz),
+    'gecici' (ağ/5xx), 'diger' (isteğin kendisi). bekle_sn: Google'ın söylediği bekleme."""
+
+    def __init__(self, mesaj, gecici=False, tur=None, bekle_sn=None, kod=0):
         super().__init__(mesaj)
         self.gecici = gecici
+        self.tur = tur or ('gecici' if gecici else 'diger')
+        self.bekle_sn = bekle_sn
+        self.kod = kod
+
+
+def _sure_sn(metin):
+    """'37s', '1.5s' → saniye."""
+    m = re.match(r'^\s*(\d+(?:\.\d+)?)s\s*$', str(metin or ''))
+    return float(m.group(1)) if m else None
+
+
+def gemini_hatasi_coz(http: int, govde) -> tuple:
+    """Gemini hata yanıtı → (tür, bekleme_sn, özet). SAF.
+
+    Kota (429 / RESOURCE_EXHAUSTED) → 'sinir' ya da günlük kotaysa 'gunluk';
+    geçersiz/yetkisiz anahtar → 'gecersiz'; 408/5xx → 'gecici'; gerisi 'diger'
+    (isteğin kendisiyle ilgili: anahtarı suçlama)."""
+    h = (govde or {}).get('error') if isinstance(govde, dict) else None
+    h = h if isinstance(h, dict) else {}
+    durum = str(h.get('status') or '')
+    mesaj = str(h.get('message') or '')
+    detay = h.get('details') if isinstance(h.get('details'), list) else []
+    bekle, gunluk, neden = None, False, ''
+    for d in detay:
+        if not isinstance(d, dict):
+            continue
+        t = str(d.get('@type') or '')
+        if t.endswith('RetryInfo'):
+            bekle = _sure_sn(d.get('retryDelay'))
+        elif t.endswith('QuotaFailure'):
+            for v in d.get('violations') or []:
+                if 'PerDay' in str((v or {}).get('quotaId') or '') or 'PerDay' in str((v or {}).get('quotaMetric') or ''):
+                    gunluk = True
+        elif t.endswith('ErrorInfo'):
+            neden = str(d.get('reason') or '')
+    ozet = ('%d %s %s' % (http, durum, mesaj)).strip()[:200]
+    if http == 429 or durum == 'RESOURCE_EXHAUSTED':
+        return ('gunluk' if gunluk else 'sinir'), bekle, ozet
+    if neden in ('API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_HTTP_REFERRER_BLOCKED') \
+            or 'API key not valid' in mesaj or 'API key expired' in mesaj \
+            or http in (401, 403) or durum in ('PERMISSION_DENIED', 'UNAUTHENTICATED'):
+        return 'gecersiz', None, ozet
+    if http in (408,) or http >= 500:
+        return 'gecici', bekle, ozet
+    return 'diger', None, ozet
 
 
 class Gemini:
-    """Gemini generateContent REST istemcisi (yalnız requests)."""
+    """Gemini generateContent REST istemcisi (yalnız requests).
 
-    def __init__(self, anahtar: str, model: str = VARSAYILAN_MODEL, taban: str = VARSAYILAN_URL,
+    Anahtar ve model her çağrıda verilebiliyor (cagir): anahtar havuzu her
+    istekte başka bir anahtar kullanıyor. uret() tek anahtarlı eski kullanım."""
+
+    def __init__(self, anahtar: str = '', model: str = VARSAYILAN_MODEL, taban: str = VARSAYILAN_URL,
                  zaman_asimi=(10, 60)):
         self.anahtar, self.model = anahtar, model
-        self.url = '%s/v1beta/models/%s:generateContent' % (taban.rstrip('/'), model)
+        self.taban = taban.rstrip('/')
         self.zaman_asimi = zaman_asimi
         self._yerel = threading.local()
+
+    @property
+    def url(self):
+        return '%s/v1beta/models/%s:generateContent' % (self.taban, self.model)
 
     def _oturum(self):
         if not hasattr(self._yerel, 'o'):
             self._yerel.o = requests.Session()
         return self._yerel.o
 
-    def uret(self, sistem: str, icerik: list, *, json_cikti=True, en_cok=1024, sicaklik=0.8) -> str:
+    def uret(self, sistem: str, icerik: list, **k) -> str:
+        return self.cagir(self.anahtar, self.model, sistem, icerik, **k)
+
+    def cagir(self, anahtar: str, model: str, sistem: str, icerik: list, *, json_cikti=True, en_cok=1024,
+              sicaklik=0.8) -> str:
         govde = {
             'systemInstruction': {'parts': [{'text': sistem}]},
             'contents': icerik,
@@ -378,22 +438,26 @@ class Gemini:
         }
         if json_cikti:
             govde['generationConfig']['responseMimeType'] = 'application/json'
+        url = '%s/v1beta/models/%s:generateContent' % (self.taban, model)
         try:
-            y = self._oturum().post(self.url, json=govde, timeout=self.zaman_asimi,
-                                    headers={'x-goog-api-key': self.anahtar})
+            y = self._oturum().post(url, json=govde, timeout=self.zaman_asimi,
+                                    headers={'x-goog-api-key': anahtar})
         except requests.RequestException as e:
-            raise YzHatasi('ağ: %s' % type(e).__name__, gecici=True)
+            raise YzHatasi('ağ: %s' % type(e).__name__, gecici=True, tur='gecici')
         if y.status_code != 200:
             try:
-                h = (y.json() or {}).get('error') or {}
+                g = y.json()
             except ValueError:
-                h = {}
-            ozet = '%d %s %s' % (y.status_code, h.get('status') or '', (h.get('message') or y.text)[:160])
-            raise YzHatasi(ozet, gecici=y.status_code in (408, 429) or y.status_code >= 500)
+                g = None
+            tur, bekle, ozet = gemini_hatasi_coz(y.status_code, g)
+            if not isinstance(g, dict):
+                ozet = ('%d %s' % (y.status_code, y.text[:160])).strip()
+            raise YzHatasi(ozet, gecici=tur in ('sinir', 'gunluk', 'gecici'), tur=tur, bekle_sn=bekle,
+                           kod=y.status_code)
         try:
             v = y.json()
         except ValueError:
-            raise YzHatasi('yanıt JSON değil', gecici=True)
+            raise YzHatasi('yanıt JSON değil', gecici=True, tur='gecici')
         adaylar = v.get('candidates') or []
         if not adaylar:
             neden = ((v.get('promptFeedback') or {}).get('blockReason')) or 'aday yok'
@@ -401,7 +465,7 @@ class Gemini:
         parcalar = ((adaylar[0].get('content') or {}).get('parts')) or []
         metin = ''.join(p.get('text', '') for p in parcalar if isinstance(p, dict) and not p.get('thought'))
         if not metin.strip():
-            raise YzHatasi('boş yanıt (%s)' % adaylar[0].get('finishReason'), gecici=True)
+            raise YzHatasi('boş yanıt (%s)' % adaylar[0].get('finishReason'), gecici=True, tur='gecici')
         return metin
 
 
@@ -445,6 +509,7 @@ class YapayZeka:
         # Kontrol sayfasından duraklatılabilir; yapay/ayar/duraklat'ta kalıcı
         # (yeniden başlatınca da duraklatılmış kalır).
         self.duraklatildi = False
+        self.uyandir = threading.Event()   # havuza anahtar eklenince bekleyen kurulumu dürt
 
     # ---- kurulum ----
 
@@ -468,12 +533,47 @@ class YapayZeka:
                 'kullaniciAdlari/%s' % ad: self.uid,
             })
             log.info('YZ hesabı açıldı: @%s (%s)', ad, self.uid)
-        self.duraklatildi = self.db.oku('yapay/ayar/duraklat') is True
+        self.ayarlari_yukle()
         log.info('YZ hazır: @%s, model %s%s', ad, self.ayar.model,
                  ' (DURAKLATILMIŞ)' if self.duraklatildi else '')
         return self.uid
 
     # ---- kontrol sayfası ----
+
+    def ayarlari_yukle(self):
+        """Kontrol sayfasından değiştirilen ayarlar (yapay/ayar): model, saatlik sınır, mola."""
+        a = self.db.oku('yapay/ayar', shallow=True) or {}
+        if 'model' in a:
+            m = self.db.oku('yapay/ayar/model')
+            if isinstance(m, str) and MODEL_BICIMI.match(m):
+                self.ayar.model = m
+        if 'saatlik' in a:
+            n = self.db.oku('yapay/ayar/saatlik')
+            if isinstance(n, (int, float)) and 1 <= n <= 1000:
+                self._saatlik_uygula(n)
+        self.duraklatildi = ('duraklat' in a) and self.db.oku('yapay/ayar/duraklat') is True
+
+    def _saatlik_uygula(self, n):
+        self.ayar.saatlik = float(n)
+        self.hiz.saniyede = max(0.001, float(n) / 3600.0)
+
+    def ayar_degistir(self, model=None, saatlik=None):
+        if model is not None:
+            model = str(model).strip()
+            if not MODEL_BICIMI.match(model):
+                raise ValueError('model adı geçersiz (ör. gemini-2.5-flash)')
+            self.db.yaz('yapay/ayar/model', model)
+            self.ayar.model = model
+        if saatlik is not None:
+            try:
+                n = int(saatlik)
+            except (TypeError, ValueError):
+                raise ValueError('saatlik sınır bir sayı olmalı')
+            if not 1 <= n <= 1000:
+                raise ValueError('saatlik sınır 1–1000 arasında olmalı')
+            self.db.yaz('yapay/ayar/saatlik', n)
+            self._saatlik_uygula(n)
+        log.info('YZ ayarı değişti: model %s, saatlik %d', self.ayar.model, self.ayar.saatlik)
 
     def duraklat(self, evet: bool):
         if evet:
@@ -824,18 +924,29 @@ class YapayZeka:
             self.db.guncelle('', yollar)
 
     def nabiz(self):
+        havuz = self.model.ozet()['sayim'] if hasattr(self.model, 'ozet') else None
         return {'nabiz': {'.sv': 'timestamp'}, 'surum': SURUM, 'model': self.ayar.model,
-                'duraklatildi': self.duraklatildi,
+                'duraklatildi': self.duraklatildi, 'havuz': havuz,
                 'uid': self.uid, 'kullanici': self.ayar.kullanici, 'sayac': dict(self.sayac),
                 'sonHata': self.son_hata}
+
+    def _havuzu_tazele(self):
+        """Dakikada bir havuzu veritabanından tazele: aynı veritabanında ikinci bir sunucu
+        varsa onun kontrol sayfasından eklenen/silinen anahtarlar burada da görülsün."""
+        if time.monotonic() - getattr(self, '_son_havuz', 0) >= 60:
+            self._son_havuz = time.monotonic()
+            self.model.yukle()
 
     def dongu(self):
         """Etiket taraması + ara sıra benlik ve budama. Ayrı iş parçacığında."""
         while not self.dur.wait(self.ayar.etiket_sn):
-            for ad, is_ in (('etiket', self.etiketleri_tara), ('benlik', self.benlik_dusun), ('buda', self.buda)):
+            isler = (('etiket', self.etiketleri_tara), ('benlik', self.benlik_dusun), ('buda', self.buda))
+            if hasattr(self.model, 'gecersizleri_yokla'):
+                isler += (('yokla', self.model.gecersizleri_yokla), ('havuz', self._havuzu_tazele))
+            for ad, is_ in isler:
                 if self.dur.is_set():
                     return
-                if self.duraklatildi and ad != 'buda':
+                if self.duraklatildi and ad not in ('buda', 'yokla', 'havuz'):
                     continue            # molada: etiketler kutuda bekler, sürdürünce yanıtlanır
                 try:
                     is_()
