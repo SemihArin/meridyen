@@ -220,8 +220,14 @@ fi
 # ---------------------------------------------------------------- 4) .env
 adim "Ayar dosyası (.env)"
 if [ ! -f .env ]; then
-  cp ornek.env .env
-  echo ".env oluşturuldu (ornek.env'den)."
+  if [ -f ayarlar.env ]; then
+    # Hazır pakette ayarlar (kontrol parolası vb.) gizli olmayan ayarlar.env'de
+    cp ayarlar.env .env
+    echo ".env oluşturuldu (ayarlar.env'den)."
+  else
+    cp ornek.env .env
+    echo ".env oluşturuldu (ornek.env'den)."
+  fi
 fi
 # Anahtar satırını yaz/güncelle; dosyadaki diğer ayarlara dokunma.
 venv/bin/python - .env "$HEDEF_ANAHTAR" <<'PYEOF'

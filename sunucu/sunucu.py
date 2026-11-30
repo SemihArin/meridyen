@@ -846,6 +846,15 @@ class Sunucu:
             def do_GET(self):
                 if self._kontrol('GET'):
                     return
+                # Tarayıcıyla kök adres açılınca kontrol sayfasına git. İzleme
+                # araçları ve kur.sh HTML istemiyor: onlara JSON aynen.
+                if (self.path in ('/', '') and sunucu.kontrol is not None
+                        and 'text/html' in (self.headers.get('Accept') or '')):
+                    self.send_response(302)
+                    self.send_header('Location', '/kontrol')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 saglikli, d = sunucu.durum()
                 govde = json.dumps(d, ensure_ascii=False, indent=1).encode('utf-8')
                 self.send_response(200 if saglikli else 503)

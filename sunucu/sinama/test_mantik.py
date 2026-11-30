@@ -245,5 +245,41 @@ class VarsayilanAnahtar(unittest.TestCase):
         os.remove(self.dosya)
         self.assertIsNone(SUNUCU.Ayar({}).servis_hesabi)
 
+
+class AyarDosyasi(unittest.TestCase):
+    """.env yoksa ayarlar.env (zip'te gizli dosyayı atlayan platformlar için)."""
+
+    def _dizin(self, dosyalar):
+        import shutil, tempfile
+        d = tempfile.mkdtemp()
+        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'ortam.py'), d)
+        for ad, icerik in dosyalar.items():
+            with open(os.path.join(d, ad), 'w') as f:
+                f.write(icerik)
+        return d
+
+    def _yukle(self, d, ortam_=None):
+        import importlib.util
+        sp = importlib.util.spec_from_file_location('ortam_kopya', os.path.join(d, 'ortam.py'))
+        m = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(m)
+        o = dict(ortam_ or {})
+        return m.yukle(ortam=o), o
+
+    def test_env_yoksa_ayarlar_env(self):
+        yol, o = self._yukle(self._dizin({'ayarlar.env': 'A=1\n'}))
+        self.assertTrue(yol.endswith('ayarlar.env'))
+        self.assertEqual(o.get('A'), '1')
+
+    def test_ikisi_de_varsa_env_kazanir(self):
+        yol, o = self._yukle(self._dizin({'.env': 'A=env\n', 'ayarlar.env': 'A=ayar\n'}))
+        self.assertEqual(o.get('A'), 'env')
+
+    def test_acik_yol_verilmisse_yedege_dusulmez(self):
+        d = self._dizin({'ayarlar.env': 'A=1\n'})
+        yol, o = self._yukle(d, {'MERIDYEN_ENV_DOSYASI': os.path.join(d, 'olmayan.env')})
+        self.assertIsNone(yol)
+        self.assertNotIn('A', o)
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -45,6 +45,8 @@ def senaryolar(emu, fcm, gem, gecici):
     print('\n[1] sayfa ve dosyalar; sağlık ucu bozulmadı')
     y = requests.get(taban + '/', timeout=5)
     ok('/ hâlâ JSON sağlık ucu', y.headers['Content-Type'].startswith('application/json') and 'sayac' in y.json())
+    y = requests.get(taban + '/', headers={'Accept': 'text/html,application/xhtml+xml'}, allow_redirects=False, timeout=5)
+    ok('tarayıcıyla kök adres → /kontrol', y.status_code == 302 and y.headers.get('Location') == '/kontrol', y.status_code)
     y = requests.get(taban + '/kontrol', timeout=5)
     ok('/kontrol HTML', y.status_code == 200 and y.headers['Content-Type'].startswith('text/html')
        and 'Meridyen Kontrol' in y.text)

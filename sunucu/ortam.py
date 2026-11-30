@@ -46,8 +46,14 @@ def yukle(yol: str | None = None, ortam=None) -> str | None:
     Okunan dosyanın yolunu döndürür; dosya yoksa None (hata değil: ayarlar
     doğrudan ortamdan da verilebilir)."""
     ortam = os.environ if ortam is None else ortam
-    yol = yol or ortam.get('MERIDYEN_ENV_DOSYASI') or os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), '.env')
+    if not yol and not ortam.get('MERIDYEN_ENV_DOSYASI'):
+        # `.env` yoksa `ayarlar.env`: bazı barındırma platformları zip'i açarken
+        # adı noktayla başlayan (gizli) dosyaları atlıyor, .env hiç gelmiyordu.
+        dizin = os.path.dirname(os.path.abspath(__file__))
+        yol = os.path.join(dizin, '.env')
+        if not os.path.isfile(yol) and os.path.isfile(os.path.join(dizin, 'ayarlar.env')):
+            yol = os.path.join(dizin, 'ayarlar.env')
+    yol = yol or ortam.get('MERIDYEN_ENV_DOSYASI')
     try:
         with open(yol, encoding='utf-8-sig') as f:
             degerler = coz(f.read())
