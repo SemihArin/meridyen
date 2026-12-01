@@ -266,7 +266,8 @@ class Kontrol:
         if yz is None:
             return {'acik': False}
         v = yz.model.ozet()
-        v.update(acik=True, model=yz.ayar.model, saatlik=int(yz.ayar.saatlik), yzDurum=self.s.yz_durum)
+        v.update(acik=True, model=yz.ayar.model, yedekler=list(yz.ayar.yedekler), saatlik=int(yz.ayar.saatlik),
+                 yzDurum=self.s.yz_durum)
         return v
 
     def kullanicilar(self):
@@ -342,8 +343,10 @@ class Kontrol:
             return {'sinama': {x['id']: h.sina(x['id']) for x in h.ozet()['anahtarlar']}}
         if ad == 'yz-ayar':
             yz.ayar_degistir(model=g.get('model') if g.get('model') not in (None, '') else None,
-                             saatlik=g.get('saatlik') if g.get('saatlik') not in (None, '') else None)
-            return {'tamam': True, 'model': yz.ayar.model, 'saatlik': int(yz.ayar.saatlik)}
+                             saatlik=g.get('saatlik') if g.get('saatlik') not in (None, '') else None,
+                             yedekler=g.get('yedekler') if isinstance(g.get('yedekler'), (str, list)) else None)
+            return {'tamam': True, 'model': yz.ayar.model, 'yedekler': list(yz.ayar.yedekler),
+                    'saatlik': int(yz.ayar.saatlik)}
         raise ValueError('bilinmeyen eylem')
 
     def deneme_bildirimi(self, uid, metin):
@@ -450,8 +453,10 @@ SAYFA = """<!doctype html>
     <div class="kart-bas"><h2>API anahtar havuzu</h2><span class="rozet" id="havuzRozet"></span></div>
     <p class="soluk kucuk">Her istek en uzun süredir kullanılmayan hazır anahtara gider; biri kotaya
       takılınca aynı istek hemen sıradakiyle denenir, takılan anahtar dinlenmeye alınır.
+      Model yoğunsa (Google 503) istek yedek modele gider; kota anahtar + model başına sayılır.
       Geçersiz anahtar devre dışı kalır; “Sına” başarılı olunca geri gelir.</p>
     <div class="havuz-sayim" id="havuzSayim"></div>
+    <div class="modeller" id="modelSerit" aria-label="Model zinciri"></div>
     <ul class="anahtarlar" id="anahtarListe"></ul>
     <div class="havuz-alt">
       <form class="dikey" id="anahtarFormu" autocomplete="off">
@@ -475,7 +480,11 @@ SAYFA = """<!doctype html>
         <datalist id="modelListe">
           <option value="gemini-2.5-flash"></option><option value="gemini-2.5-flash-lite"></option>
           <option value="gemini-2.5-pro"></option><option value="gemini-2.0-flash"></option>
+          <option value="gemini-flash-latest"></option><option value="gemini-flash-lite-latest"></option>
         </datalist>
+        <label for="ayarYedek">Yedek modeller — birincil yoğun ya da kotasızsa sırayla (virgülle)</label>
+        <input id="ayarYedek" list="modelListe" maxlength="300" spellcheck="false" autocapitalize="off"
+          placeholder="gemini-flash-latest, gemini-2.5-flash-lite">
         <label for="ayarSaatlik">Kişi başına saatte en çok yanıt</label>
         <input id="ayarSaatlik" type="number" min="1" max="1000" inputmode="numeric">
         <div class="satir-dugmeler sifir"><button class="dugme" type="submit">Kaydet</button></div>
@@ -568,6 +577,7 @@ input:focus,select:focus{outline:2px solid var(--vurgu);outline-offset:1px;borde
 .dugme.hafif{background:transparent}
 .dugme.tehlike{color:var(--hata)}
 .hata{color:var(--hata);font-size:13.5px;margin:4px 0 0;min-height:1em}
+.uyari-yazi{color:var(--uyari)}
 .uyari-kutu{background:var(--uyari-z);color:var(--uyari);border-radius:var(--k-sm);padding:10px 12px;
   margin-bottom:12px;font-size:13.5px}
 .uyari-kutu.kotu{background:var(--hata-z);color:var(--hata)}
@@ -613,6 +623,15 @@ textarea:focus{outline:2px solid var(--vurgu);outline-offset:1px;border-color:tr
 .anahtar .eylemler{grid-column:1 / -1;display:flex;flex-wrap:wrap;gap:6px}
 .anahtar .eylemler .dugme{padding:6px 11px;font-size:13px}
 .anahtar.kapali,.anahtar.gecersiz{opacity:.78}
+.modeller{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 12px}
+.modeller .model{display:inline-flex;align-items:center;gap:6px;background:var(--yuzey-2);border:1px solid var(--ayrac);
+  border-radius:999px;padding:3px 10px 3px 8px;font:12.5px var(--mono)}
+.modeller .model::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--iyi);flex:none}
+.modeller .model.yogun::before{background:var(--uyari)}
+.modeller .model.yok::before{background:var(--hata)}
+.modeller .model b{font:600 11px var(--yazi-ailesi);color:var(--vurgu);text-transform:uppercase;letter-spacing:.04em}
+.modeller .model span{color:var(--soluk);font-family:var(--yazi-ailesi)}
+.modeller .ok{color:var(--soluk);font-size:12px}
 .havuz-alt{display:grid;grid-template-columns:1fr;gap:12px 24px;margin-top:6px}
 @media (min-width:900px){.havuz-alt{grid-template-columns:3fr 2fr}}
 .secim input{width:auto}
@@ -830,6 +849,18 @@ JS = r"""(() => {
       if (!say[d]) return;
       sk.append(el('span', 'rozet ' + DURUM[d][1], say[d] + ' ' + DURUM[d][0].toLowerCase()));
     });
+    const ms = $('#modelSerit');
+    ms.replaceChildren();
+    (v.modeller || []).forEach((md, i) => {
+      if (i) ms.append(el('span', 'ok', '→'));
+      const c = el('span', 'model ' + md.durum, md.model);
+      c.title = md.sonHata || '';
+      if (md.birincil) c.prepend(el('b', '', 'birincil'));
+      const ek = md.durum === 'yogun' ? 'yoğun' + (md.bitis ? ' · ' + kalan(md.bitis) : '')
+        : md.durum === 'yok' ? 'bulunamadı' : (md.basari ? md.basari + ' yanıt' : '');
+      if (ek) c.append(el('span', '', ek));
+      ms.append(c);
+    });
     const ul = $('#anahtarListe');
     ul.replaceChildren();
     if (!v.anahtarlar.length) ul.append(el('li', 'anahtar bos', 'Havuz boş. Aşağıdan en az bir Gemini API anahtarı ekle; YZ kendiliğinden açılır.'));
@@ -838,17 +869,18 @@ JS = r"""(() => {
       const ad = el('div', 'ad', a.ad || (a.ortam ? '.env' : 'Anahtar'));
       ad.append(el('code', '', a.maske));
       const dr = DURUM[a.durum] || [a.durum, ''];
-      const rozet = el('span', 'rozet ' + dr[1], dr[0] + (a.durum === 'dinleniyor' && a.dinlenmeBitis ? ' · ' + kalan(a.dinlenmeBitis) : ''));
+      const rozet = el('span', 'rozet ' + dr[1], dr[0] + (a.durum === 'dinleniyor' && a.dinlenmeBitis ? ' · ' + kalan(a.dinlenmeBitis) : '')
+        + (a.yedekteHazir ? ' · yedekte hazır' : ''));
       li.append(ad, rozet);
       li.append(el('div', 'olcu', 'istek ' + a.istek + ' · başarılı ' + a.basari + ' · kota ' + a.sinir +
         ' · hata ' + a.hata + ' · son kullanım ' + once(a.sonKullanim) +
         (a.sonSureMs != null ? ' · ' + (a.sonSureMs / 1000).toFixed(1) + ' sn' : '') +
-        (a.kip === 'bearer' ? ' · Bearer ile' : '') + (a.ortam ? ' · .env\'den' : '')));
+        (a.kip === 'bearer' ? ' · Bearer ile' : '') + (a.ortam ? ' · .env\'den' : '') +
+        kotaMetni(a.dinlenme || [])));
       if (a.sonHata && a.durum !== 'hazir') li.append(el('div', 'sonhata', a.sonHata));
       const ey = el('div', 'eylemler');
       const sina = el('button', 'dugme', 'Sına');
-      sina.addEventListener('click', () => havuzEylem({ eylem: 'anahtar-sina', id: a.id }, sina, (s) =>
-        s.tamam ? 'Çalışıyor (' + (s.sureMs / 1000).toFixed(1) + ' sn).' : 'Olmadı: ' + s.hata));
+      sina.addEventListener('click', () => havuzEylem({ eylem: 'anahtar-sina', id: a.id }, sina, sinaMetni));
       const ac = el('button', 'dugme', a.acik ? 'Kapat' : 'Aç');
       ac.addEventListener('click', () => havuzEylem({ eylem: 'anahtar-ac', id: a.id, acik: !a.acik }, ac));
       ey.append(sina, ac);
@@ -862,11 +894,26 @@ JS = r"""(() => {
       li.append(ey);
       ul.append(li);
     });
-    if (!ayarDolduruldu || document.activeElement !== $('#ayarModel') && document.activeElement !== $('#ayarSaatlik')) {
+    if (!ayarDolduruldu || ![$('#ayarModel'), $('#ayarSaatlik'), $('#ayarYedek')].includes(document.activeElement)) {
       $('#ayarModel').value = v.model || '';
+      $('#ayarYedek').value = (v.yedekler || []).join(', ');
       $('#ayarSaatlik').value = v.saatlik || '';
       ayarDolduruldu = true;
     }
+  }
+
+  function kotaMetni(dl) {
+    if (!dl.length) return '';
+    const en = Math.max(...dl.map((x) => x.bitis));
+    if (dl.length >= 3) return ' · kotada: ' + dl.length + ' modelde (en geç ' + kalan(en) + ')';
+    return ' · kotada: ' + dl.map((x) => x.model + ' ' + kalan(x.bitis)).join(', ');
+  }
+
+  function sinaMetni(s) {
+    if (s.tamam) return 'Anahtar çalışıyor: ' + s.model + ' (' + (s.sureMs / 1000).toFixed(1) + ' sn)' +
+      (s.birincil ? '.' : ' — birincil model kullanılamadı (' + (s.notlar || []).join('; ') + '), yedekle çalıştı.');
+    if (s.anahtarGecerli) return s.hata;            // yoğunluk / kota: anahtarın suçu değil
+    return 'Anahtar reddedildi: ' + s.hata;
   }
 
   async function havuzEylem(g, dugme, bildirimMetni) {
@@ -875,7 +922,10 @@ JS = r"""(() => {
     if (dugme) dugme.disabled = true;
     try {
       const v = await api('/kontrol/eylem', g);
-      if (bildirimMetni) { sonuc.textContent = bildirimMetni(v); sonuc.className = 'kucuk ' + (v.tamam === false ? 'hata' : 'soluk'); }
+      if (bildirimMetni) {
+        sonuc.textContent = bildirimMetni(v);
+        sonuc.className = 'kucuk ' + (v.tamam === false ? (v.anahtarGecerli ? 'uyari-yazi' : 'hata') : 'soluk');
+      }
       await havuzTazele(); yzTazele();
       return v;
     } catch (e) {
@@ -953,15 +1003,24 @@ JS = r"""(() => {
       if (v.tekrar) p.push(v.tekrar + ' zaten havuzda');
       if (v.hatali) p.push(v.hatali + ' biçimi tanınmadı');
       const s = Object.values(v.sinama || {});
-      if (s.length) p.push(s.filter((x) => x.tamam).length + '/' + s.length + ' sınamayı geçti');
+      if (s.length) {
+        p.push(s.filter((x) => x.tamam).length + '/' + s.length + ' sınamayı geçti');
+        const yog = s.filter((x) => !x.tamam && x.anahtarGecerli).length;
+        if (yog) p.push(yog + ' anahtar geçerli ama Google tarafı yoğun/kotalı (havuza eklendi, kendiliğinden kullanılacak)');
+        const red = s.filter((x) => !x.tamam && !x.anahtarGecerli);
+        if (red.length) p.push(red.length + ' reddedildi: ' + red[0].hata);
+      }
       const sonuc = $('#anahtarSonuc');
       sonuc.textContent = p.join(' · ') || 'Hiçbir şey eklenmedi.';
-      sonuc.className = 'kucuk ' + (v.hatali || s.some((x) => !x.tamam) ? 'hata' : 'soluk');
+      sonuc.className = 'kucuk ' + (v.hatali || s.some((x) => !x.tamam && !x.anahtarGecerli) ? 'hata'
+        : s.some((x) => !x.tamam) ? 'uyari-yazi' : 'soluk');
       if (v.eklenen.length) { $('#anahtarMetin').value = ''; $('#anahtarAd').value = ''; }
     });
     $('#hepsiniSinaBtn').addEventListener('click', (e) => havuzEylem({ eylem: 'anahtar-sina-hepsi' }, e.currentTarget, (v) => {
       const s = Object.values(v.sinama || {});
-      return s.filter((x) => x.tamam).length + '/' + s.length + ' anahtar çalışıyor.';
+      const yog = s.filter((x) => !x.tamam && x.anahtarGecerli).length;
+      return s.filter((x) => x.tamam).length + '/' + s.length + ' anahtar çalışıyor' +
+        (yog ? '; ' + yog + ' anahtar geçerli ama Google tarafı şu an yoğun/kotalı' : '') + '.';
     }));
     $('#yzAyarFormu').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -969,8 +1028,12 @@ JS = r"""(() => {
       const out = $('#ayarSonuc'); out.className = 'kucuk'; out.textContent = '';
       d.disabled = true;
       try {
-        const v = await api('/kontrol/eylem', { eylem: 'yz-ayar', model: $('#ayarModel').value.trim(), saatlik: $('#ayarSaatlik').value });
-        out.textContent = 'Kaydedildi: ' + v.model + ', saatte ' + v.saatlik; out.className = 'kucuk soluk';
+        const v = await api('/kontrol/eylem', { eylem: 'yz-ayar', model: $('#ayarModel').value.trim(),
+                                                saatlik: $('#ayarSaatlik').value, yedekler: $('#ayarYedek').value });
+        out.textContent = 'Kaydedildi: ' + v.model + (v.yedekler.length ? ' → ' + v.yedekler.join(' → ') : ' (yedek yok)') +
+          ', saatte ' + v.saatlik;
+        out.className = 'kucuk soluk';
+        havuzTazele();
         yzTazele();
       } catch (h) { out.textContent = h.message; out.className = 'kucuk hata'; }
       finally { d.disabled = false; }

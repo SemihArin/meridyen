@@ -918,7 +918,7 @@ def main():
     if not yz_ayar.kapali:
         # Anahtarlar havuzda (kontrol sayfasından yönetiliyor); .env'deki YZ_ANAHTAR da üye.
         havuz = H.AnahtarHavuzu(db, s.sunucu_simdi, Y.Gemini(taban=yz_ayar.url),
-                                lambda: yz_ayar.model, yz_ayar.anahtar)
+                                lambda: yz_ayar.model, yz_ayar.anahtar, yedekler=lambda: yz_ayar.yedekler)
         s.yz = Y.YapayZeka(yz_ayar, db, havuz, s.sunucu_simdi, s.kimlik)
         s.yz_durum = 'kuruluyor'
     s.kontrol = K.Kontrol(s, os.environ.get('KONTROL_PAROLA', ''), tampon)

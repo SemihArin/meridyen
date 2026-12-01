@@ -47,6 +47,21 @@ SURUM = '1.0'
 VARSAYILAN_MODEL = 'gemini-2.5-flash'
 VARSAYILAN_URL = 'https://generativelanguage.googleapis.com'
 MODEL_BICIMI = re.compile(r'^[a-z0-9][a-z0-9.\-]{1,63}$')
+# Birincil model yoğunken (503) ya da kotası bitince sırayla denenecekler. Var olmayan ad
+# 404 alınca 1 saat atlanır; kontrol sayfasından değiştirilir.
+VARSAYILAN_YEDEKLER = ['gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest']
+
+
+def yedek_listesi(deger) -> list:
+    """'a, b' / ['a','b'] → geçerli, tekrarsız model adları (en çok 6)."""
+    if isinstance(deger, str):
+        deger = re.split(r'[\s,;]+', deger)
+    cikti = []
+    for m in deger or []:
+        m = str(m or '').strip()
+        if m and MODEL_BICIMI.match(m) and m not in cikti:
+            cikti.append(m)
+    return cikti[:6]
 
 GECMIS = 30                 # bağlama giren son mesaj sayısı
 NOT_SINIRI = 60             # kişi başına tutulan en çok not
@@ -352,7 +367,9 @@ def kira_gecerli_mi(deger, kimlik: str, simdi_ms: float) -> bool:
 
 class YzHatasi(Exception):
     """tur: 'sinir' (kota/429), 'gunluk' (günlük kota), 'gecersiz' (anahtar geçersiz/yetkisiz),
-    'gecici' (ağ/5xx), 'diger' (isteğin kendisi). bekle_sn: Google'ın söylediği bekleme."""
+    'yogun' (model aşırı yoğun, 503), 'model_yok' (404), 'gecici' (ağ/diğer 5xx),
+    'diger' (isteğin kendisi), 'havuz' (kullanılabilir anahtar/model kalmadı).
+    bekle_sn: Google'ın söylediği bekleme."""
 
     def __init__(self, mesaj, gecici=False, tur=None, bekle_sn=None, kod=0):
         super().__init__(mesaj)
@@ -399,6 +416,12 @@ def gemini_hatasi_coz(http: int, govde) -> tuple:
             or 'API key not valid' in mesaj or 'API key expired' in mesaj \
             or http in (401, 403) or durum in ('PERMISSION_DENIED', 'UNAUTHENTICATED'):
         return 'gecersiz', None, ozet
+    # Model aşırı yoğun: anahtarın suçu değil, başka anahtar da aynı cevabı alır;
+    # doğru hamle yedek modele geçmek (havuz.py).
+    if http == 503 or durum == 'UNAVAILABLE' or re.search(r'high demand|overloaded', mesaj, re.I):
+        return 'yogun', bekle, ozet
+    if http == 404 or durum == 'NOT_FOUND':
+        return 'model_yok', None, ozet          # model adı yanlış ya da kaldırılmış
     if http in (408,) or http >= 500:
         return 'gecici', bekle, ozet
     return 'diger', None, ozet
@@ -455,7 +478,7 @@ class Gemini:
             tur, bekle, ozet = gemini_hatasi_coz(y.status_code, g)
             if not isinstance(g, dict):
                 ozet = ('%d %s' % (y.status_code, y.text[:160])).strip()
-            raise YzHatasi(ozet, gecici=tur in ('sinir', 'gunluk', 'gecici'), tur=tur, bekle_sn=bekle,
+            raise YzHatasi(ozet, gecici=tur in ('sinir', 'gunluk', 'gecici', 'yogun'), tur=tur, bekle_sn=bekle,
                            kod=y.status_code)
         try:
             v = y.json()
@@ -479,6 +502,8 @@ class Ayar:
         self.anahtar = ortam.get('YZ_ANAHTAR') or ortam.get('GEMINI_API_KEY') or ''
         self.kapali = ortam.get('YZ_KAPALI') == '1'
         self.model = ortam.get('YZ_MODEL') or VARSAYILAN_MODEL
+        self.yedekler = (yedek_listesi(ortam.get('YZ_YEDEK_MODELLER')) if ortam.get('YZ_YEDEK_MODELLER') is not None
+                         else list(VARSAYILAN_YEDEKLER))
         self.url = ortam.get('YZ_URL') or VARSAYILAN_URL
         self.kullanici = (ortam.get('YZ_KULLANICI') or 'meridyen').strip().lower()
         self.ad = ortam.get('YZ_AD') or 'Meridyen'
@@ -550,6 +575,8 @@ class YapayZeka:
             m = self.db.oku('yapay/ayar/model')
             if isinstance(m, str) and MODEL_BICIMI.match(m):
                 self.ayar.model = m
+        if 'yedekModeller' in a:
+            self.ayar.yedekler = yedek_listesi(self.db.oku('yapay/ayar/yedekModeller'))
         if 'saatlik' in a:
             n = self.db.oku('yapay/ayar/saatlik')
             if isinstance(n, (int, float)) and 1 <= n <= 1000:
@@ -560,13 +587,19 @@ class YapayZeka:
         self.ayar.saatlik = float(n)
         self.hiz.saniyede = max(0.001, float(n) / 3600.0)
 
-    def ayar_degistir(self, model=None, saatlik=None):
+    def ayar_degistir(self, model=None, saatlik=None, yedekler=None):
         if model is not None:
             model = str(model).strip()
             if not MODEL_BICIMI.match(model):
                 raise ValueError('model adı geçersiz (ör. gemini-2.5-flash)')
             self.db.yaz('yapay/ayar/model', model)
             self.ayar.model = model
+        if yedekler is not None:
+            liste = yedek_listesi(yedekler)
+            if isinstance(yedekler, str) and yedekler.strip() and not liste:
+                raise ValueError('yedek model adları geçersiz (ör. gemini-2.5-flash-lite)')
+            self.db.yaz('yapay/ayar/yedekModeller', liste or ['-'])   # boş liste: yedek yok
+            self.ayar.yedekler = liste
         if saatlik is not None:
             try:
                 n = int(saatlik)
@@ -576,7 +609,8 @@ class YapayZeka:
                 raise ValueError('saatlik sınır 1–1000 arasında olmalı')
             self.db.yaz('yapay/ayar/saatlik', n)
             self._saatlik_uygula(n)
-        log.info('YZ ayarı değişti: model %s, saatlik %d', self.ayar.model, self.ayar.saatlik)
+        log.info('YZ ayarı değişti: model %s, yedekler %s, saatlik %d', self.ayar.model,
+                 ', '.join(self.ayar.yedekler) or 'yok', self.ayar.saatlik)
 
     def duraklat(self, evet: bool):
         if evet:

@@ -79,10 +79,20 @@ class SahteModel:
         self.cagrilar = []
         self.kipler = []
         self.kota_bitti = set()
+        self.yogun = set()          # bu modeller 503 "high demand"
+        self.yok = set()            # bu modeller 404
+        self.kota_model = set()     # (anahtar, model) kotada
 
     def cagir(self, anahtar, model, sistem, icerik, **k):
         self.cagrilar.append((anahtar, model))
         self.kipler.append((anahtar, k.get('kip')))
+        if model in self.yok:
+            raise Y.YzHatasi('404 NOT_FOUND models/%s is not found' % model, tur='model_yok', kod=404)
+        if model in self.yogun:
+            raise Y.YzHatasi('503 UNAVAILABLE This model is currently experiencing high demand.', gecici=True,
+                             tur='yogun', kod=503)
+        if (anahtar, model) in self.kota_model:
+            raise Y.YzHatasi('429 RESOURCE_EXHAUSTED', gecici=True, tur='sinir', bekle_sn=30, kod=429)
         if 'YALNIZBEARER' in anahtar and k.get('kip') != 'bearer':
             raise Y.YzHatasi('401 UNAUTHENTICATED Expected OAuth 2 access token', tur='gecersiz', kod=401)
         if 'BOZUK' in anahtar:
@@ -113,9 +123,9 @@ def isit(h, etiket):
             d['sira'] = h._sira
 
 
-def kur(ortam=''):
+def kur(ortam='', yedekler=None):
     db, saat, m = SahteDb(), Saat(), SahteModel()
-    h = H.AnahtarHavuzu(db, saat, m, lambda: 'gemini-2.5-flash', ortam)
+    h = H.AnahtarHavuzu(db, saat, m, lambda: 'gemini-2.5-flash', ortam, yedekler=lambda: list(yedekler or []))
     return db, saat, m, h
 
 
@@ -133,7 +143,8 @@ gec = {'error': {'code': 400, 'status': 'INVALID_ARGUMENT', 'message': 'API key 
                  'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo', 'reason': 'API_KEY_INVALID'}]}}
 ok('API_KEY_INVALID → gecersiz', Y.gemini_hatasi_coz(400, gec)[0] == 'gecersiz')
 ok('403 PERMISSION_DENIED → gecersiz', Y.gemini_hatasi_coz(403, {'error': {'status': 'PERMISSION_DENIED'}})[0] == 'gecersiz')
-ok('503 → gecici', Y.gemini_hatasi_coz(503, {'error': {'status': 'UNAVAILABLE'}})[0] == 'gecici')
+ok('503 UNAVAILABLE → yoğun (model)', Y.gemini_hatasi_coz(503, {'error': {'status': 'UNAVAILABLE'}})[0] == 'yogun')
+ok('502/504 → geçici', Y.gemini_hatasi_coz(502, None)[0] == 'gecici' and Y.gemini_hatasi_coz(504, None)[0] == 'gecici')
 ok('başka 400 (istek) → diger, anahtar suçlanmaz',
    Y.gemini_hatasi_coz(400, {'error': {'status': 'INVALID_ARGUMENT', 'message': 'contents is empty'}})[0] == 'diger')
 ok('gövde bozuk → çökmez', Y.gemini_hatasi_coz(500, None)[0] == 'gecici' and Y.gemini_hatasi_coz(429, 'x')[0] == 'sinir')
@@ -205,8 +216,9 @@ d = {x['maske']: x for x in h.ozet()['anahtarlar']}
 ok('kotalı: dinleniyor (30 sn)', d[H.maske(anahtar('KOTA'))]['durum'] == 'dinleniyor'
    and d[H.maske(anahtar('KOTA'))]['dinlenmeBitis'] == saat() + 30000)
 ok('bozuk: geçersiz', d[H.maske(anahtar('BOZUK'))]['durum'] == 'gecersiz')
-ok('durum veritabanına yazıldı', any(v.get('gecersiz') for v in db.oku(H.YOL).values())
-   and any(v.get('dinlenmeBitis') for v in db.oku(H.YOL).values()))
+ok('durum veritabanına yazıldı (dinlenme model başına)', any(v.get('gecersiz') for v in db.oku(H.YOL).values())
+   and any((v.get('dinlenme') or {}).get('gemini-2_5-flash', {}).get('m') == 'gemini-2.5-flash'
+           for v in db.oku(H.YOL).values()), db.oku(H.YOL))
 m.cagrilar.clear()
 h.uret('s', [])
 ok('sonraki istekte kotalı/geçersize HİÇ gidilmedi', [a for a, _ in m.cagrilar] == [anahtar('IYI')], m.cagrilar)
@@ -229,12 +241,12 @@ for i in range(3):
         h.uret('s', [])
     except Y.YzHatasi:
         pass
-    saat.ms = h.kayitlar[kid]['dinlenmeBitis'] + 1
-ok('3 kez kotada → sayaç 3', h.ard[kid] == 3)
+    saat.ms = H.dinlenme_bitisi(h.kayitlar[kid], 'gemini-2.5-flash') + 1
+ok('3 kez kotada → sayaç 3', h.ard[(kid, 'gemini-2.5-flash')] == 3)
 m.kota_bitti.clear()
 h.uret('s', [])
-ok('başarı: sayaç sıfır, dinlenme ve son hata temiz', h.ard[kid] == 0 and h.kayitlar[kid]['dinlenmeBitis'] is None
-   and h.kayitlar[kid]['sonHata'] is None)
+ok('başarı: sayaç sıfır, dinlenme ve son hata temiz', (kid, 'gemini-2.5-flash') not in h.ard
+   and not h.kayitlar[kid]['dinlenme'] and h.kayitlar[kid]['sonHata'] is None)
 
 print('hepsi kullanılamazken açıklayıcı hata')
 db, saat, m, h = kur()
@@ -376,6 +388,115 @@ h.ekle(anahtar('BOZUK'))
 m.kipler.clear()
 h.sina(list(h.kayitlar)[0])
 ok('eski biçim (AIza) Bearer\'a hiç düşmez', m.kipler == [(anahtar('BOZUK'), 'anahtar')], m.kipler)
+
+print('model zinciri: yoğunluk (503), model yok (404), kota model başına')
+ok('503 high demand → yogun', Y.gemini_hatasi_coz(503, {'error': {'code': 503, 'status': 'UNAVAILABLE',
+   'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary.'}})[0] == 'yogun')
+ok('404 → model_yok', Y.gemini_hatasi_coz(404, {'error': {'status': 'NOT_FOUND', 'message': 'models/x is not found'}})[0] == 'model_yok')
+ok('500 → hâlâ geçici', Y.gemini_hatasi_coz(500, {'error': {'status': 'INTERNAL'}})[0] == 'gecici')
+YED = ['gemini-flash-latest', 'gemini-2.5-flash-lite']
+db, saat, m, h = kur(yedekler=YED)
+h.ekle('\n'.join([anahtar('IYI', 1), anahtar('IYI', 2)]))
+m.yogun.add('gemini-2.5-flash')
+m.cagrilar.clear()
+y = h.uret('s', [])
+ok('birincil yoğun: AYNI istekte yedek modelle yanıt', y.startswith('yanıt:') and
+   [md for _, md in m.cagrilar] == ['gemini-2.5-flash', 'gemini-flash-latest'], m.cagrilar)
+ok('yoğunlukta başka ANAHTAR denenmedi (anahtarın suçu değil)', len(m.cagrilar) == 2)
+ok('anahtarlar yoğunluktan etkilenmedi', all(x['durum'] == 'hazir' and not x['sonHata'] for x in h.ozet()['anahtarlar']))
+mz = {x['model']: x for x in h.ozet()['modeller']}
+ok('birincil yoğun 30 sn', mz['gemini-2.5-flash']['durum'] == 'yogun' and mz['gemini-2.5-flash']['bitis'] == saat() + 30000)
+ok('son model yedek', h.ozet()['sonModel'] == 'gemini-flash-latest')
+m.cagrilar.clear()
+h.uret('s', [])
+ok('yoğun süre içinde birincile HİÇ gidilmedi', [md for _, md in m.cagrilar] == ['gemini-flash-latest'], m.cagrilar)
+saat.ilerle(31)
+m.yogun.clear()
+m.cagrilar.clear()
+h.uret('s', [])
+ok('süre dolunca birincil yeniden denendi ve düzeldi', [md for _, md in m.cagrilar] == ['gemini-2.5-flash']
+   and {x['model']: x['durum'] for x in h.ozet()['modeller']}['gemini-2.5-flash'] == 'hazir')
+m.yogun.add('gemini-2.5-flash')
+for _ in range(2):
+    h.uret('s', [])
+    saat.ms = h.modeller['gemini-2.5-flash']['yogunBitis'] + 1
+ok('üst üste yoğun: 30 → 60 sn', h.modeller['gemini-2.5-flash']['ard'] == 2)
+m.yogun.update(['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-2.5-flash-lite'])
+m.cagrilar.clear()
+try:
+    h.uret('s', [])
+    ok('hepsi yoğun hata vermeli', False)
+except Y.YzHatasi as e:
+    ok('hepsi yoğun: "çok yoğun", geçici, denenen modeller yazıyor', e.tur == 'yogun' and e.gecici
+       and 'yoğun' in str(e) and 'gemini-2.5-flash-lite' in str(e), str(e))
+m.cagrilar.clear()
+try:
+    h.uret('s', [])
+except Y.YzHatasi:
+    pass
+ok('hepsi yoğun kayıtlıyken bile yine HEPSİ denenir (geçebilir)', len(m.cagrilar) == 3, m.cagrilar)
+m.yogun.clear()
+
+db, saat, m, h = kur(yedekler=['gemini-yok-model', 'gemini-2.5-flash-lite'])
+h.ekle(anahtar('IYI'))
+m.yogun.add('gemini-2.5-flash')
+m.yok.add('gemini-yok-model')
+m.cagrilar.clear()
+ok('404 model atlanıp sıradakiyle yanıt', h.uret('s', []).startswith('yanıt:')
+   and [md for _, md in m.cagrilar] == ['gemini-2.5-flash', 'gemini-yok-model', 'gemini-2.5-flash-lite'], m.cagrilar)
+m.cagrilar.clear()
+saat.ilerle(31)
+m.yogun.clear()
+m.kota_model.add((anahtar('IYI'), 'gemini-2.5-flash'))
+h.uret('s', [])
+ok('bulunamayan model 1 saat hiç denenmiyor', 'gemini-yok-model' not in [md for _, md in m.cagrilar], m.cagrilar)
+ok('özet: bulunamadı', {x['model']: x['durum'] for x in h.ozet()['modeller']}['gemini-yok-model'] == 'yok')
+
+print('kota model başına: tek anahtar, flash dolu → flash-lite ile devam')
+db, saat, m, h = kur(yedekler=['gemini-2.5-flash-lite'])
+h.ekle(anahtar('TEK'))
+kid = list(h.kayitlar)[0]
+m.kota_model.add((anahtar('TEK'), 'gemini-2.5-flash'))
+m.cagrilar.clear()
+ok('aynı anahtar yedek modelde yanıt verdi', h.uret('s', []).startswith('yanıt:')
+   and m.cagrilar == [(anahtar('TEK'), 'gemini-2.5-flash'), (anahtar('TEK'), 'gemini-2.5-flash-lite')], m.cagrilar)
+a = h.ozet()['anahtarlar'][0]
+ok('anahtar birincilde dinleniyor, yedekte hazır', a['durum'] == 'dinleniyor' and a['yedekteHazir']
+   and [x['model'] for x in a['dinlenme']] == ['gemini-2.5-flash'], a)
+m.cagrilar.clear()
+h.uret('s', [])
+ok('dinlenme süresince birincil denenmeden yedek', m.cagrilar == [(anahtar('TEK'), 'gemini-2.5-flash-lite')], m.cagrilar)
+h5 = H.AnahtarHavuzu(db, saat, m, lambda: 'gemini-2.5-flash', yedekler=lambda: ['gemini-2.5-flash-lite'])
+h5.yukle()
+ok('model başına dinlenme yeniden başlatmada kalıcı',
+   H.dinlenme_bitisi(h5.kayitlar[kid], 'gemini-2.5-flash') > saat() and H.dinlenme_bitisi(h5.kayitlar[kid], 'gemini-2.5-flash-lite') == 0)
+db.yaz(H.YOL + '/' + kid, {'anahtar': anahtar('TEK'), 'dinlenmeBitis': saat() + 50_000})
+h5.yukle()
+ok('eski kayıt (dinlenmeBitis) bütün modellere uygulanır',
+   all(H.durum_adi(h5.kayitlar[kid], saat(), md) == 'dinleniyor' for md in ('gemini-2.5-flash', 'gemini-2.5-flash-lite')))
+
+print('sına: yoğunluk/kota anahtarı suçlamıyor')
+db, saat, m, h = kur(yedekler=['gemini-2.5-flash-lite'])
+h.ekle(anahtar('IYI'))
+kid = list(h.kayitlar)[0]
+m.yogun.add('gemini-2.5-flash')
+r_ = h.sina(kid)
+ok('birincil yoğun → yedekle çalışıyor', r_['tamam'] and r_['model'] == 'gemini-2.5-flash-lite' and r_['birincil'] is False
+   and 'yoğun' in ' '.join(r_['notlar']), r_)
+m.yogun.add('gemini-2.5-flash-lite')
+r_ = h.sina(kid)
+ok('hepsi yoğun → tamam değil AMA anahtar geçerli, tür yoğun', r_['tamam'] is False and r_['anahtarGecerli']
+   and r_['tur'] == 'yogun' and 'reddedilmedi' in r_['hata'], r_)
+ok('yoğunluk anahtarı geçersiz/dinlenmede yapmadı', h.ozet()['anahtarlar'][0]['durum'] == 'hazir')
+m.yogun.clear()
+m.kota_model.update({(anahtar('IYI'), 'gemini-2.5-flash'), (anahtar('IYI'), 'gemini-2.5-flash-lite')})
+r_ = h.sina(kid)
+ok('her modelde kota → "geçerli ama kotası dolu"', r_['tamam'] is False and r_['anahtarGecerli'] and r_['tur'] == 'sinir', r_)
+h.ekle(anahtar('BOZUK'))
+kb = [k for k, v in h.kayitlar.items() if 'BOZUK' in v['anahtar']][0]
+r_ = h.sina(kb)
+ok('gerçekten geçersiz → reddedildi, yedek model denenmez', r_['tamam'] is False and not r_.get('anahtarGecerli')
+   and r_['tur'] == 'gecersiz', r_)
 
 kotu = [a for a, k in T if not k]
 print('\n  %d BAŞARISIZ / %d' % (len(kotu), len(T)) if kotu else '\n  TUMU GECTI (%d)' % len(T))

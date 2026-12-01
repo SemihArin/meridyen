@@ -25,6 +25,8 @@ class SahteGemini:
         self.kilit = threading.Lock()
         self.istekler = []
         self._sayac = {}
+        self.yogun_modeller = set()     # bu modeller 503 "high demand" (Google'ın gerçek metniyle)
+        self.yok_modeller = set()       # bu modeller 404
         sahte = self
 
         class Isleyici(BaseHTTPRequestHandler):
@@ -64,6 +66,14 @@ class SahteGemini:
             n = self._sayac[son] = self._sayac.get(son, 0) + 1
         # Anahtara göre (havuz sınaması): Google'ın gerçek hata biçimleriyle
         a = anahtar or ''
+        model = yol.split('/models/', 1)[-1].split(':', 1)[0]
+        if model in self.yok_modeller:
+            return 404, {'error': {'code': 404, 'status': 'NOT_FOUND',
+                                   'message': 'models/%s is not found for API version v1beta' % model}}
+        if model in self.yogun_modeller:
+            return 503, {'error': {'code': 503, 'status': 'UNAVAILABLE',
+                                   'message': 'This model is currently experiencing high demand. Spikes in demand are '
+                                              'usually temporary. Please try again later.'}}
         if 'BEARERKEY' in a and kip != 'bearer':
             return 401, {'error': {'code': 401, 'status': 'UNAUTHENTICATED',
                                    'message': 'Request had invalid authentication credentials. Expected OAuth 2 access token.',

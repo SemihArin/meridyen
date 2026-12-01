@@ -131,7 +131,8 @@ def senaryolar(emu, fcm, gem, gecici):
 
     print('\n[5] model ve sınır ayarı (kalıcı)')
     r = eylem(eylem='yz-ayar', model='gemini-2.5-flash-lite', saatlik=25)
-    ok('kaydedildi', r.status_code == 200 and r.json() == {'tamam': True, 'model': 'gemini-2.5-flash-lite', 'saatlik': 25}, r.text)
+    ok('kaydedildi', r.status_code == 200 and {k: r.json().get(k) for k in ('tamam', 'model', 'saatlik')}
+       == {'tamam': True, 'model': 'gemini-2.5-flash-lite', 'saatlik': 25}, r.text)
     ok('geçersiz model adı 400', eylem(eylem='yz-ayar', model='../etc').status_code == 400)
     ok('sınır aralık dışı 400', eylem(eylem='yz-ayar', saatlik=0).status_code == 400)
     gem.sifirla()
@@ -197,6 +198,46 @@ def senaryolar(emu, fcm, gem, gecici):
     bekle(lambda: 'YZ hazır' in s.gunluk_metni(), 20)
     giris()
     ok('yeniden başlatınca Bearer yolu hatırlanıyor', {a['maske']: a['kip'] for a in havuz()['anahtarlar']}.get(m(AQ2)) == 'bearer')
+
+    print('\n[9] model yoğun (Google 503 "high demand") → yedek model')
+    r = eylem(eylem='yz-ayar', model='gemini-2.5-flash', yedekler='gemini-yok-model, gemini-2.5-flash-lite')
+    ok('yedek modeller kaydedildi', r.status_code == 200 and r.json()['yedekler'] == ['gemini-yok-model', 'gemini-2.5-flash-lite'], r.text)
+    gem.sifirla()
+    gem.yogun_modeller = {'gemini-2.5-flash'}
+    gem.yok_modeller = {'gemini-yok-model'}
+    yaz('yoğunken')
+    ok('yoğunken yanıt geldi (yedekle)', bekle(lambda: (yanitlar()[-1:] or [''])[0] == 'Yanıt: yoğunken', 20), yanitlar()[-1:])
+    md = [i['yol'].split('/models/')[1].split(':')[0] for i in gem.kopya()]
+    ok('sıra: flash (503) → yok-model (404) → flash-lite', md == ['gemini-2.5-flash', 'gemini-yok-model', 'gemini-2.5-flash-lite'], md)
+    hv = havuz()
+    mz = {x['model']: x for x in hv['modeller']}
+    ok('kontrol sayfası: flash yoğun, yok-model bulunamadı, son model flash-lite',
+       mz['gemini-2.5-flash']['durum'] == 'yogun' and mz['gemini-yok-model']['durum'] == 'yok'
+       and hv['sonModel'] == 'gemini-2.5-flash-lite', {k: v['durum'] for k, v in mz.items()})
+    ok('anahtarlar yoğunluktan etkilenmedi (hepsi hazır)', all(a['durum'] == 'hazir' for a in hv['anahtarlar']),
+       [(a['maske'], a['durum']) for a in hv['anahtarlar']])
+    r = eylem(eylem='anahtar-sina', id=hv['anahtarlar'][0]['id']).json()
+    ok('Sına: çalışıyor, yedek modelle (birincil yoğun)', r.get('tamam') and r.get('model') == 'gemini-2.5-flash-lite'
+       and r.get('birincil') is False, r)
+    gem.yogun_modeller = {'gemini-2.5-flash', 'gemini-2.5-flash-lite'}
+    r = eylem(eylem='anahtar-sina', id=hv['anahtarlar'][0]['id']).json()
+    ok('Sına hepsi yoğunken: "anahtar reddedilmedi, Google yoğun" (anahtar suçlanmıyor)',
+       r.get('tamam') is False and r.get('anahtarGecerli') and r.get('tur') == 'yogun', r)
+    yaz('hepsi yoğun')
+    ok('hepsi yoğunken: özür, sessiz değil', bekle(lambda: 'toparlayamıyorum' in (yanitlar()[-1:] or [''])[0], 30), yanitlar()[-1:])
+    ok('anahtarlar hâlâ hazır', all(a['durum'] == 'hazir' for a in havuz()['anahtarlar']))
+    gem.yogun_modeller = set()
+    s.durdur()
+    s = U.SunucuSureci(gecici, emu, fcm, 'h4', ortam).baslat()
+    taban[0] = 'http://127.0.0.1:%d' % s.saglik_port
+    bekle(lambda: 'YZ hazır' in s.gunluk_metni(), 20)
+    giris()
+    ok('yedek modeller kalıcı', havuz().get('yedekler') == ['gemini-yok-model', 'gemini-2.5-flash-lite'])
+    gem.sifirla()
+    yaz('yoğunluk geçti')
+    ok('yoğunluk geçince birincil modelle yanıt', bekle(lambda: (yanitlar()[-1:] or [''])[0] == 'Yanıt: yoğunluk geçti', 20)
+       and [i['yol'].split('/models/')[1].split(':')[0] for i in gem.kopya()] == ['gemini-2.5-flash'],
+       [i['yol'] for i in gem.kopya()])
     s.durdur()
 
 

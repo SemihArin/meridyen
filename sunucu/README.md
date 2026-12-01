@@ -192,6 +192,16 @@ Birden çok Gemini anahtarı bir arada; hepsi kontrol sayfasından yönetiliyor
   denenir; kullanıcı beklemez.
 - **Dinlenme:** kotalı anahtar Google'ın söylediği süre kadar (yoksa 1 → 2 → 4 dk …
   en çok 1 sa) dinlenir; günlük kota dolduysa 1 saatten 12 saate kadar.
+- **Model yoğun (503 "high demand"):** anahtarın değil Google'ın modelinin sorunu; başka
+  anahtar da aynı cevabı alır. İstek hemen **yedek modele** gider (varsayılan zincir:
+  `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` →
+  `gemini-flash-lite-latest`; sayfadan değişir). Yoğun model 30 sn → 60 sn … en çok
+  5 dk atlanır, sonra yeniden denenir. Var olmayan model adı (404) 1 saat atlanır.
+  Bütün modeller yoğunsa YZ "şu an toparlayamıyorum" der.
+- **Kota anahtar + model başına:** flash'ta kotası dolan anahtar flash-lite'ta
+  çalışmaya devam eder; kartta "yedekte hazır" yazar.
+- **Sına** sonucu ayırt edicidir: "çalışıyor (şu modelle)", "anahtar reddedilmedi ama
+  Google yoğun/kota dolu" ya da "anahtar reddedildi".
 - **Geçersiz** (API key not valid / yetkisiz) anahtar devre dışı kalır; yarım saatte
   bir kendiliğinden yeniden sınanır, düzelirse havuza döner. "Sına" ile hemen.
 - **Kalıcı:** anahtarlar ve durumları `yapay/ayar/anahtarlar`'da (kurallar bu düğümü
