@@ -181,6 +181,29 @@ Uygulamada **Kişi ekle → meridyen** ile sohbet başlıyor; Ayarlar'daki
 sunucu bildirimleri göndermeye devam ediyor, YZ "anahtar bekliyor" durumunda
 kalıyor; `YZ_KAPALI=1` YZ'yi tamamen kapatır.
 
+### Gemini API uyumu (belgeler, Aralık 2026)
+
+Kaynaklar: aistudio.google.com/docs/models, /docs/deprecations, /docs/api-key,
+/docs/api-errors, /docs/rate-limits, /api-reference/generate-content.
+
+- **Modeller:** varsayılan `gemini-3.8-flash` (en yeni kararlı Flash). `gemini-2.5-flash`
+  ve `gemini-2.5-pro` 1 Aralık 2026'da kapandı, `gemini-2.0-flash` Haziran'da. Ayarlarda
+  ya da `.env`'de kapanmış bir model kalmışsa sunucu belgedeki karşılığına kendiliğinden
+  geçer (günlüğe yazar); kontrol sayfası kapanmış adı kabul etmez, yerine ne
+  kullanılacağını söyler.
+- **İstek gövdesi:** `generateContent` (belge: "legacy" ama "fully supported"; yeni
+  projeler için Interactions API öneriliyor — geçiş şimdilik gerekmiyor).
+  `temperature` Gemini 3.6+ ve 4'te yok sayılıyor ve ileride 400 dönecek: yalnız 1.x/2.x
+  modellere gönderilir. Gemini 3+ için `thinkingConfig.thinkingLevel: LOW` (eski
+  modellerde hata verdiği için gönderilmez; bir model reddederse o model için kendiliğinden
+  bırakılır). Düşünme çıktı sınırını doldurup yanıt boş dönerse (`MAX_TOKENS`) sınır
+  büyütülüp bir kez daha denenir. Düşünce parçaları yanıta katılmaz.
+- **Anahtar:** `x-goog-api-key` başlığıyla (belgedeki yöntem). 28 Mayıs 2026'dan beri
+  yeni anahtarlar "auth key" (`AQ.…`). Kısıtlanmamış eski standart anahtarlar (`AIza…`)
+  reddediliyor: AI Studio'da "Restrict to Gemini API only" ya da yeni anahtar.
+- **Yeniden deneme:** üstel geri çekilme + rastgele bekleme (jitter); 400/402/403 yeniden
+  denenmez.
+
 ### API anahtar havuzu
 
 Birden çok Gemini anahtarı bir arada; hepsi kontrol sayfasından yönetiliyor
@@ -194,12 +217,20 @@ Birden çok Gemini anahtarı bir arada; hepsi kontrol sayfasından yönetiliyor
   en çok 1 sa) dinlenir; günlük kota dolduysa 1 saatten 12 saate kadar.
 - **Model yoğun (503 "high demand"):** anahtarın değil Google'ın modelinin sorunu; başka
   anahtar da aynı cevabı alır. İstek hemen **yedek modele** gider (varsayılan zincir:
-  `gemini-2.5-flash` → `gemini-flash-latest` → `gemini-2.5-flash-lite` →
-  `gemini-flash-lite-latest`; sayfadan değişir). Yoğun model 30 sn → 60 sn … en çok
+  `gemini-3.8-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` →
+  `gemini-3.1-flash-lite`; sayfadan değişir). 500 INTERNAL için de aynısı (belge
+  "modeli değiştir" diyor). Yoğun model 30 sn → 60 sn … en çok
   5 dk atlanır, sonra yeniden denenir. Var olmayan model adı (404) 1 saat atlanır.
   Bütün modeller yoğunsa YZ "şu an toparlayamıyorum" der.
-- **Kota anahtar + model başına:** flash'ta kotası dolan anahtar flash-lite'ta
-  çalışmaya devam eder; kartta "yedekte hazır" yazar.
+- **Kota model başına ve PROJE başına — anahtar başına değil** (belge: "Rate limits are
+  applied per project, not per API key"). Aynı Google Cloud projesinden eklenen
+  anahtarlar kotayı paylaşır; havuz ancak **farklı projelerin** anahtarlarıyla kapasite
+  katar. Flash'ta kotası dolan anahtar flash-lite'ta çalışmaya devam eder ("yedekte
+  hazır"). Günlük kota (RPD) Pasifik saatiyle gece yarısı sıfırlanır; günlük kotası
+  dolan anahtar tam o ana kadar dinlenir.
+- **402** (ön ödemeli kredi bitti) ve **400 FAILED_PRECONDITION** (bölgede ücretsiz
+  katman yok / faturalandırma gerekli) yeniden denenmez; anahtar devre dışı kalır,
+  kartta sebebi yazar.
 - **Sına** sonucu ayırt edicidir: "çalışıyor (şu modelle)", "anahtar reddedilmedi ama
   Google yoğun/kota dolu" ya da "anahtar reddedildi".
 - **Geçersiz** (API key not valid / yetkisiz) anahtar devre dışı kalır; yarım saatte

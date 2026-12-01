@@ -130,7 +130,7 @@ def senaryolar(emu, fcm, gem, gecici):
         eylem(eylem='anahtar-ac', id=kid[m(a)], acik=True)
 
     print('\n[5] model ve sınır ayarı (kalıcı)')
-    r = eylem(eylem='yz-ayar', model='gemini-2.5-flash-lite', saatlik=25)
+    r = eylem(eylem='yz-ayar', model='gemini-2.5-flash-lite', saatlik=25)   # 2.5 Flash-Lite hâlâ hizmette (belge)
     ok('kaydedildi', r.status_code == 200 and {k: r.json().get(k) for k in ('tamam', 'model', 'saatlik')}
        == {'tamam': True, 'model': 'gemini-2.5-flash-lite', 'saatlik': 25}, r.text)
     ok('geçersiz model adı 400', eylem(eylem='yz-ayar', model='../etc').status_code == 400)
@@ -200,26 +200,35 @@ def senaryolar(emu, fcm, gem, gecici):
     ok('yeniden başlatınca Bearer yolu hatırlanıyor', {a['maske']: a['kip'] for a in havuz()['anahtarlar']}.get(m(AQ2)) == 'bearer')
 
     print('\n[9] model yoğun (Google 503 "high demand") → yedek model')
-    r = eylem(eylem='yz-ayar', model='gemini-2.5-flash', yedekler='gemini-yok-model, gemini-2.5-flash-lite')
-    ok('yedek modeller kaydedildi', r.status_code == 200 and r.json()['yedekler'] == ['gemini-yok-model', 'gemini-2.5-flash-lite'], r.text)
+    ok('kapanmış model adı reddediliyor, karşılığı söyleniyor',
+       eylem(eylem='yz-ayar', model='gemini-2.5-flash').status_code == 400
+       and 'gemini-3.8-flash' in eylem(eylem='yz-ayar', model='gemini-2.5-flash').json().get('hata', ''))
+    r = eylem(eylem='yz-ayar', model='gemini-3.8-flash', yedekler='gemini-yok-model, gemini-3.5-flash-lite')
+    ok('yedek modeller kaydedildi', r.status_code == 200 and r.json()['yedekler'] == ['gemini-yok-model', 'gemini-3.5-flash-lite'], r.text)
     gem.sifirla()
-    gem.yogun_modeller = {'gemini-2.5-flash'}
+    gem.yogun_modeller = {'gemini-3.8-flash'}
     gem.yok_modeller = {'gemini-yok-model'}
     yaz('yoğunken')
     ok('yoğunken yanıt geldi (yedekle)', bekle(lambda: (yanitlar()[-1:] or [''])[0] == 'Yanıt: yoğunken', 20), yanitlar()[-1:])
     md = [i['yol'].split('/models/')[1].split(':')[0] for i in gem.kopya()]
-    ok('sıra: flash (503) → yok-model (404) → flash-lite', md == ['gemini-2.5-flash', 'gemini-yok-model', 'gemini-2.5-flash-lite'], md)
+    ok('sıra: 3.8-flash (503) → yok-model (404) → 3.5-flash-lite', md == ['gemini-3.8-flash', 'gemini-yok-model', 'gemini-3.5-flash-lite'], md)
+    ayar_ = {i['yol'].split('/models/')[1].split(':')[0]: i['ayar'] for i in gem.kopya()}
+    ok('belgeye uygun gövde: Gemini 3+ için thinkingLevel LOW, temperature YOK',
+       all(ayar_[m_].get('thinkingConfig') == {'thinkingLevel': 'LOW'} and 'temperature' not in ayar_[m_]
+           for m_ in ('gemini-3.8-flash', 'gemini-3.5-flash-lite')), ayar_)
+    ok('sürümsüz/tanınmayan ada düşünme ayarı gönderilmiyor (hata riski yok)',
+       'thinkingConfig' not in ayar_['gemini-yok-model'] and 'temperature' not in ayar_['gemini-yok-model'])
     hv = havuz()
     mz = {x['model']: x for x in hv['modeller']}
-    ok('kontrol sayfası: flash yoğun, yok-model bulunamadı, son model flash-lite',
-       mz['gemini-2.5-flash']['durum'] == 'yogun' and mz['gemini-yok-model']['durum'] == 'yok'
-       and hv['sonModel'] == 'gemini-2.5-flash-lite', {k: v['durum'] for k, v in mz.items()})
+    ok('kontrol sayfası: 3.8 yoğun, yok-model bulunamadı, son model 3.5-flash-lite',
+       mz['gemini-3.8-flash']['durum'] == 'yogun' and mz['gemini-yok-model']['durum'] == 'yok'
+       and hv['sonModel'] == 'gemini-3.5-flash-lite', {k: v['durum'] for k, v in mz.items()})
     ok('anahtarlar yoğunluktan etkilenmedi (hepsi hazır)', all(a['durum'] == 'hazir' for a in hv['anahtarlar']),
        [(a['maske'], a['durum']) for a in hv['anahtarlar']])
     r = eylem(eylem='anahtar-sina', id=hv['anahtarlar'][0]['id']).json()
-    ok('Sına: çalışıyor, yedek modelle (birincil yoğun)', r.get('tamam') and r.get('model') == 'gemini-2.5-flash-lite'
+    ok('Sına: çalışıyor, yedek modelle (birincil yoğun)', r.get('tamam') and r.get('model') == 'gemini-3.5-flash-lite'
        and r.get('birincil') is False, r)
-    gem.yogun_modeller = {'gemini-2.5-flash', 'gemini-2.5-flash-lite'}
+    gem.yogun_modeller = {'gemini-3.8-flash', 'gemini-3.5-flash-lite'}
     r = eylem(eylem='anahtar-sina', id=hv['anahtarlar'][0]['id']).json()
     ok('Sına hepsi yoğunken: "anahtar reddedilmedi, Google yoğun" (anahtar suçlanmıyor)',
        r.get('tamam') is False and r.get('anahtarGecerli') and r.get('tur') == 'yogun', r)
@@ -228,15 +237,21 @@ def senaryolar(emu, fcm, gem, gecici):
     ok('anahtarlar hâlâ hazır', all(a['durum'] == 'hazir' for a in havuz()['anahtarlar']))
     gem.yogun_modeller = set()
     s.durdur()
+    emu.put('yapay/ayar/model', 'gemini-2.5-flash')           # eski sürümden kalmış ayar
+    emu.put('yapay/ayar/yedekModeller', ['gemini-yok-model', 'gemini-2.0-flash', 'gemini-3.5-flash-lite'])
     s = U.SunucuSureci(gecici, emu, fcm, 'h4', ortam).baslat()
     taban[0] = 'http://127.0.0.1:%d' % s.saglik_port
     bekle(lambda: 'YZ hazır' in s.gunluk_metni(), 20)
     giris()
-    ok('yedek modeller kalıcı', havuz().get('yedekler') == ['gemini-yok-model', 'gemini-2.5-flash-lite'])
+    ok('kaydedilmiş kapanmış model taşındı (gemini-2.5-flash → 3.8-flash), günlükte yazıyor',
+       havuz().get('model') == 'gemini-3.8-flash' and emu.get('yapay/ayar/model') == 'gemini-3.8-flash'
+       and 'kullanımdan kalktı' in s.gunluk_metni(), havuz().get('model'))
+    ok('yedeklerdeki kapanmış model de taşındı', havuz().get('yedekler') == ['gemini-yok-model', 'gemini-3.6-flash', 'gemini-3.5-flash-lite']
+       and emu.get('yapay/ayar/yedekModeller') == ['gemini-yok-model', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'], havuz().get('yedekler'))
     gem.sifirla()
     yaz('yoğunluk geçti')
     ok('yoğunluk geçince birincil modelle yanıt', bekle(lambda: (yanitlar()[-1:] or [''])[0] == 'Yanıt: yoğunluk geçti', 20)
-       and [i['yol'].split('/models/')[1].split(':')[0] for i in gem.kopya()] == ['gemini-2.5-flash'],
+       and [i['yol'].split('/models/')[1].split(':')[0] for i in gem.kopya()] == ['gemini-3.8-flash'],
        [i['yol'] for i in gem.kopya()])
     s.durdur()
 

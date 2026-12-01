@@ -147,7 +147,7 @@ ok('503 UNAVAILABLE → yoğun (model)', Y.gemini_hatasi_coz(503, {'error': {'st
 ok('502/504 → geçici', Y.gemini_hatasi_coz(502, None)[0] == 'gecici' and Y.gemini_hatasi_coz(504, None)[0] == 'gecici')
 ok('başka 400 (istek) → diger, anahtar suçlanmaz',
    Y.gemini_hatasi_coz(400, {'error': {'status': 'INVALID_ARGUMENT', 'message': 'contents is empty'}})[0] == 'diger')
-ok('gövde bozuk → çökmez', Y.gemini_hatasi_coz(500, None)[0] == 'gecici' and Y.gemini_hatasi_coz(429, 'x')[0] == 'sinir')
+ok('gövde bozuk → çökmez', Y.gemini_hatasi_coz(500, None)[0] == 'yogun' and Y.gemini_hatasi_coz(429, 'x')[0] == 'sinir')
 
 print('saf yardımcılar')
 ok('maske tam anahtarı göstermez', H.maske('AIzaSyABCDEFGHIJKLMNOP1234') == 'AIza…1234')
@@ -393,7 +393,10 @@ print('model zinciri: yoğunluk (503), model yok (404), kota model başına')
 ok('503 high demand → yogun', Y.gemini_hatasi_coz(503, {'error': {'code': 503, 'status': 'UNAVAILABLE',
    'message': 'This model is currently experiencing high demand. Spikes in demand are usually temporary.'}})[0] == 'yogun')
 ok('404 → model_yok', Y.gemini_hatasi_coz(404, {'error': {'status': 'NOT_FOUND', 'message': 'models/x is not found'}})[0] == 'model_yok')
-ok('500 → hâlâ geçici', Y.gemini_hatasi_coz(500, {'error': {'status': 'INTERNAL'}})[0] == 'gecici')
+ok('500 → yoğun (belge: model değiştir)', Y.gemini_hatasi_coz(500, {'error': {'status': 'INTERNAL'}})[0] == 'yogun')
+ok('günlük kota: Pasifik gece yarısına kadar (00:00 PST → 24 sa)',
+   abs(H.dinlenme_sn('gunluk', None, 1, 1764576000000) - (24 * 3600 + 60)) < 2)
+ok('günlük kota: 16:00 PST → 8 sa', abs(H.dinlenme_sn('gunluk', None, 1, 1764633600000) - (8 * 3600 + 60)) < 2)
 YED = ['gemini-flash-latest', 'gemini-2.5-flash-lite']
 db, saat, m, h = kur(yedekler=YED)
 h.ekle('\n'.join([anahtar('IYI', 1), anahtar('IYI', 2)]))

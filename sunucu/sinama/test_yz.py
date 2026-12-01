@@ -146,6 +146,41 @@ try:
             ok(metin + ' hata vermeli', False)
         except Y.YzHatasi as e:
             ok('%s → %s hata' % (metin, 'geçici' if gecici else 'kalıcı'), e.gecici is gecici, str(e))
+    print('belgeye uygun istek gövdesi (Aralık 2026)')
+    g = Y.Gemini(taban='http://127.0.0.1:%d' % gem.port)
+    yeni = g.govde_kur('gemini-3.8-flash', 's', [], json_cikti=True, en_cok=100, sicaklik=0.8)['generationConfig']
+    ok('Gemini 3.8: thinkingLevel LOW, temperature YOK (3.6+ yok sayıyor, ileride 400)',
+       yeni.get('thinkingConfig') == {'thinkingLevel': 'LOW'} and 'temperature' not in yeni, yeni)
+    eski = g.govde_kur('gemini-2.5-flash-lite', 's', [], en_cok=100, sicaklik=0.8)['generationConfig']
+    ok('Gemini 2.5: temperature var, thinkingLevel YOK (eski modelde hata)', eski.get('temperature') == 0.8
+       and 'thinkingConfig' not in eski, eski)
+    ok('-latest takma adı yeni nesil sayılır', 'thinkingConfig' in g.govde_kur('gemini-flash-latest', 's', [])['generationConfig'])
+    gem.sifirla()
+    t = g.cagir('k', 'gemini-3-dusunmesiz', 's', [{'role': 'user', 'parts': [{'text': 'selam'}]}])
+    ok('düşünme ayarını reddeden model: öğrenip onsuz yeniden denedi', 'Yanıt: selam' in t and len(gem.kopya()) == 2
+       and 'thinkingConfig' not in (gem.kopya()[-1]['ayar'] or {}), [i['ayar'] for i in gem.kopya()])
+    g.cagir('k', 'gemini-3-dusunmesiz', 's', [{'role': 'user', 'parts': [{'text': 'selam'}]}])
+    ok('öğrenilen ayar kalıcı: ikinci çağrı tek istek', len(gem.kopya()) == 3)
+    gem.sifirla()
+    t = g.cagir('k', 'gemini-3.8-flash', 's', [{'role': 'user', 'parts': [{'text': 'kısa'}]}], json_cikti=False, en_cok=16)
+    ok('düşünce sınırı doldurdu (MAX_TOKENS, boş): sınır büyütülüp yanıt alındı', 'Yanıt: kısa' in t
+       and [i['ayar']['maxOutputTokens'] for i in gem.kopya()] == [16, 256], [i['ayar'] for i in gem.kopya()])
+    ok('model adı yolda, düşünce parçası yanıta katılmadı', '…' not in t)
+    print('model adları ve taşıma')
+    ok('varsayılan model gemini-3.8-flash', Y.VARSAYILAN_MODEL == 'gemini-3.8-flash' and Y.Ayar({}).model == 'gemini-3.8-flash')
+    ok('varsayılan yedekler belgedeki kararlı modeller', Y.Ayar({}).yedekler == ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'])
+    ok('.env\'de kapanmış model → karşılığı', Y.Ayar({'YZ_MODEL': 'gemini-2.5-flash'}).model == 'gemini-3.8-flash')
+    ok('yedek listesinde eski adlar taşınır, tekrar atılır',
+       Y.yedek_listesi('gemini-2.0-flash, gemini-3.6-flash, gemini-flash-lite-latest') == ['gemini-3.6-flash', 'gemini-3.5-flash-lite'])
+    ok('yaşayan model dokunulmaz', Y.guncel_model('gemini-2.5-flash-lite') == 'gemini-2.5-flash-lite')
+    print('belgedeki hata tablosu')
+    ok('402 → geçersiz (yeniden deneme yok), açıklama', Y.gemini_hatasi_coz(402, {'error': {'status': 'RESOURCE_EXHAUSTED',
+       'message': 'Your Prepay credit balance is depleted.'}})[0] == 'gecersiz'
+       and 'kredi' in Y.gemini_hatasi_coz(402, {'error': {'status': 'RESOURCE_EXHAUSTED'}})[2])
+    ok('400 FAILED_PRECONDITION → geçersiz (proje)', Y.gemini_hatasi_coz(400, {'error': {'status': 'FAILED_PRECONDITION'}})[0] == 'gecersiz')
+    ok('500 INTERNAL → yoğun (belge: modeli değiştir)', Y.gemini_hatasi_coz(500, {'error': {'status': 'INTERNAL'}})[0] == 'yogun')
+    ok('504 → geçici', Y.gemini_hatasi_coz(504, {'error': {'status': 'DEADLINE_EXCEEDED'}})[0] == 'gecici')
+    ok('429 hâlâ kota (402 ile karışmaz)', Y.gemini_hatasi_coz(429, {'error': {'status': 'RESOURCE_EXHAUSTED'}})[0] == 'sinir')
     try:
         Y.Gemini('a', 'm', 'http://127.0.0.1:1').uret('s', [])
         ok('ağ hatası vermeli', False)

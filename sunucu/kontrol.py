@@ -453,7 +453,9 @@ SAYFA = """<!doctype html>
     <div class="kart-bas"><h2>API anahtar havuzu</h2><span class="rozet" id="havuzRozet"></span></div>
     <p class="soluk kucuk">Her istek en uzun süredir kullanılmayan hazır anahtara gider; biri kotaya
       takılınca aynı istek hemen sıradakiyle denenir, takılan anahtar dinlenmeye alınır.
-      Model yoğunsa (Google 503) istek yedek modele gider; kota anahtar + model başına sayılır.
+      Model yoğunsa (Google 503/500) istek yedek modele gider.
+      <b>Kota Google Cloud projesi başına sayılır, anahtar başına değil:</b> aynı projeden
+      birden çok anahtar kapasite katmaz; farklı projelerin anahtarlarını ekle.
       Geçersiz anahtar devre dışı kalır; “Sına” başarılı olunca geri gelir.</p>
     <div class="havuz-sayim" id="havuzSayim"></div>
     <div class="modeller" id="modelSerit" aria-label="Model zinciri"></div>
@@ -478,13 +480,13 @@ SAYFA = """<!doctype html>
         <label for="ayarModel">Model</label>
         <input id="ayarModel" list="modelListe" maxlength="64" spellcheck="false" autocapitalize="off">
         <datalist id="modelListe">
-          <option value="gemini-2.5-flash"></option><option value="gemini-2.5-flash-lite"></option>
-          <option value="gemini-2.5-pro"></option><option value="gemini-2.0-flash"></option>
-          <option value="gemini-flash-latest"></option><option value="gemini-flash-lite-latest"></option>
+          <option value="gemini-3.8-flash"></option><option value="gemini-3.6-flash"></option>
+          <option value="gemini-3.5-flash-lite"></option><option value="gemini-3.1-flash-lite"></option>
+          <option value="gemini-flash-latest"></option><option value="gemini-3.1-pro-preview"></option>
         </datalist>
         <label for="ayarYedek">Yedek modeller — birincil yoğun ya da kotasızsa sırayla (virgülle)</label>
         <input id="ayarYedek" list="modelListe" maxlength="300" spellcheck="false" autocapitalize="off"
-          placeholder="gemini-flash-latest, gemini-2.5-flash-lite">
+          placeholder="gemini-3.6-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite">
         <label for="ayarSaatlik">Kişi başına saatte en çok yanıt</label>
         <input id="ayarSaatlik" type="number" min="1" max="1000" inputmode="numeric">
         <div class="satir-dugmeler sifir"><button class="dugme" type="submit">Kaydet</button></div>

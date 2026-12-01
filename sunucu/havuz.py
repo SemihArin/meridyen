@@ -5,8 +5,10 @@ sınanır, kapatılır, silinir. Bir birincil model ve sıralı yedek modeller v
 
   - DAĞITIM: her istek o model için en uzun süredir kullanılmayan hazır
     anahtara gider; yük anahtarlara eşit yayılır.
-  - KOTA (429) ANAHTAR + MODEL BAŞINA: Google'ın ücretsiz kotası anahtar ve
-    model başına. Kotaya takılan anahtar yalnız O MODELDE dinlenir (Google'ın
+  - KOTA (429) MODEL BAŞINA, ve PROJE BAŞINA (anahtar başına DEĞİL — belge:
+    "Rate limits are applied per project, not per API key"). Aynı Google Cloud
+    projesinin anahtarları kotayı paylaşır; havuz ancak FARKLI projelerin
+    anahtarlarıyla kapasite katar. Yine de takılan anahtar sıradakine geçer. Kotaya takılan anahtar yalnız O MODELDE dinlenir (Google'ın
     RetryInfo süresi; yoksa 1 → 2 → 4 dk … en çok 1 sa; günlük kota 1 → 12 sa)
     ve AYNI istek hemen sıradaki anahtarla denenir. O modelde hiç anahtar
     kalmazsa sıradaki modele geçilir: flash'ın kotası dolan anahtar flash-lite'ta
@@ -107,10 +109,27 @@ def yogun_sn(ard_arda: int) -> float:
     return float(min(YOGUN_TAVAN, YOGUN_TABAN * 2 ** (max(1, int(ard_arda)) - 1)))
 
 
-def dinlenme_sn(tur: str, google_sn, ard_arda: int) -> float:
+def pasifik_gece_yarisina_sn(simdi_ms: float) -> float:
+    """Günlük kota (RPD) "Pasifik saatiyle gece yarısı" sıfırlanıyor (aistudio.google.com/docs/rate-limits).
+    Saat dilimi verisi yoksa (bazı Termux/Pi kurulumları) UTC-8 varsayılır (yaz saatinde 1 sa erken: zararsız)."""
+    import datetime as _dt
+    an = _dt.datetime.fromtimestamp(simdi_ms / 1000.0, _dt.timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+        yerel = an.astimezone(ZoneInfo('America/Los_Angeles'))
+    except Exception:
+        yerel = an.astimezone(_dt.timezone(_dt.timedelta(hours=-8)))
+    yarin = (yerel + _dt.timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(60.0, (yarin - yerel).total_seconds())
+
+
+def dinlenme_sn(tur: str, google_sn, ard_arda: int, simdi_ms: float = None) -> float:
     """Kotaya takılan anahtar (bu modelde) ne kadar dinlensin. ard_arda: üst üste kaçıncı (1'den)."""
     n = max(1, int(ard_arda))
     if tur == 'gunluk':
+        if simdi_ms is not None:
+            # Günlük kota gece yarısı (Pasifik) sıfırlanır: tam o ana kadar (+1 dk pay).
+            return float(max(google_sn or 0, pasifik_gece_yarisina_sn(simdi_ms) + 60))
         return float(max(google_sn or 0, min(GUNLUK_TAVAN, GUNLUK_TABAN * 2 ** (n - 1))))
     kendi = min(SINIR_TAVAN, SINIR_TABAN * 2 ** (n - 1))
     if google_sn:
@@ -355,7 +374,7 @@ class AnahtarHavuzu:
                 k['sonHata'] = '%s: %s' % (model, str(hata)[:180])
                 self._say(kid, 'sinir')
                 n = self.ard[(kid, model)] = self.ard.get((kid, model), 0) + 1
-                sn = dinlenme_sn(hata.tur, hata.bekle_sn, n)
+                sn = dinlenme_sn(hata.tur, hata.bekle_sn, n, self.simdi())
                 k.setdefault('dinlenme', {})[model] = int(self.simdi() + sn * 1000)
                 log.warning('anahtar %s %s modelinde kotada (%s), %d sn dinlenecek', kid, model, hata.tur, sn)
                 self._durumu_yaz(kid)
@@ -504,7 +523,7 @@ class AnahtarHavuzu:
             self._kullanildi(kid)
             try:
                 self._cagir(kid, anahtar, model, 'Yalnız "tamam" yaz.',
-                            [{'role': 'user', 'parts': [{'text': 'sınama'}]}], json_cikti=False, en_cok=16)
+                            [{'role': 'user', 'parts': [{'text': 'sınama'}]}], json_cikti=False, en_cok=64)
             except YzHatasi as e:
                 turler.append(e.tur)
                 if e.tur in ('yogun', 'model_yok'):

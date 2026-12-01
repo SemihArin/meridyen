@@ -44,12 +44,57 @@ import requests
 log = logging.getLogger('meridyen.yz')
 
 SURUM = '1.0'
-VARSAYILAN_MODEL = 'gemini-2.5-flash'
+VARSAYILAN_MODEL = 'gemini-3.8-flash'       # en yeni kararlı Flash (Aralık 2026)
 VARSAYILAN_URL = 'https://generativelanguage.googleapis.com'
 MODEL_BICIMI = re.compile(r'^[a-z0-9][a-z0-9.\-]{1,63}$')
 # Birincil model yoğunken (503) ya da kotası bitince sırayla denenecekler. Var olmayan ad
 # 404 alınca 1 saat atlanır; kontrol sayfasından değiştirilir.
-VARSAYILAN_YEDEKLER = ['gemini-flash-latest', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest']
+# Kaynak: aistudio.google.com/docs/models ve /docs/deprecations (Aralık 2026):
+#   gemini-3.8-flash  en yeni kararlı Flash
+#   gemini-3.6-flash  önceki kararlı Flash (kapanış tarihi yok)
+#   gemini-3.5-flash-lite  önerilen Flash-Lite
+#   gemini-3.1-flash-lite  kararlı, 7 Mayıs 2027'de kapanacak
+VARSAYILAN_YEDEKLER = ['gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+
+# Kapatılan / kullanımdan kalkan modeller → belgelerdeki karşılığı. Kontrol sayfasında
+# ya da .env'de eski bir ad kalmışsa sunucu kendiliğinden taşır (günlüğe yazar).
+# (gemini-2.5-flash'ı Google 3.5-flash-lite'a yönlendiriyor; sohbet niteliği için 3.8-flash.)
+ESKI_MODELLER = {
+    'gemini-2.5-flash': 'gemini-3.8-flash',
+    'gemini-2.5-pro': 'gemini-3.8-flash',
+    'gemini-2.0-flash': 'gemini-3.6-flash',
+    'gemini-2.0-flash-lite': 'gemini-3.1-flash-lite',
+    'gemini-3.5-flash': 'gemini-3.6-flash',
+    'gemini-3.7-flash': 'gemini-3.8-flash',
+    'gemini-3-pro-preview': 'gemini-3.1-pro-preview',
+    'gemini-3.1-flash-lite-preview': 'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-preview-09-2025': 'gemini-3.6-flash',
+    'gemini-2.5-flash-lite-preview-09-2025': 'gemini-3.1-flash-lite',
+    'gemini-2.5-flash-preview-05-20': 'gemini-3.6-flash',
+    'gemini-2.5-pro-preview-03-25': 'gemini-3.8-flash',
+    'gemini-2.5-pro-preview-05-06': 'gemini-3.8-flash',
+    'gemini-2.5-pro-preview-06-05': 'gemini-3.8-flash',
+    'gemini-flash-lite-latest': 'gemini-3.5-flash-lite',     # belgelerde böyle bir takma ad yok
+}
+
+
+def guncel_model(m: str) -> str:
+    return ESKI_MODELLER.get(str(m or '').strip(), str(m or '').strip())
+
+
+def dusunme_duzeyi(model: str):
+    """Gemini 3 ve sonrası: thinkingLevel önerilen alan (eski modellerde hata). Sohbet için LOW:
+    düşünme token'ları çıktı olarak faturalanıyor ve gecikme getiriyor. 3.8 Flash 'MINIMAL'i
+    desteklemiyor (belge). -latest takma adları en yeni (3+) modeli gösteriyor."""
+    m = re.match(r'^gemini-(\d+)', str(model or ''))
+    if m:
+        return 'LOW' if int(m.group(1)) >= 3 else None
+    return 'LOW' if str(model or '').endswith('-latest') else None
+
+
+def sicaklik_destekli(model: str) -> bool:
+    """temperature Gemini 3.6+ ve 4'te yok sayılıyor; ileride 400 dönecek (belge). Yalnız 1.x/2.x'e gönder."""
+    return bool(re.match(r'^gemini-[12]\.', str(model or '')))
 
 
 def yedek_listesi(deger) -> list:
@@ -59,6 +104,7 @@ def yedek_listesi(deger) -> list:
     cikti = []
     for m in deger or []:
         m = str(m or '').strip()
+        m = guncel_model(m)
         if m and MODEL_BICIMI.match(m) and m not in cikti:
             cikti.append(m)
     return cikti[:6]
@@ -410,15 +456,26 @@ def gemini_hatasi_coz(http: int, govde) -> tuple:
         elif t.endswith('ErrorInfo'):
             neden = str(d.get('reason') or '')
     ozet = ('%d %s %s' % (http, durum, mesaj)).strip()[:200]
+    # 402: ön ödemeli kredi bitti (durum da RESOURCE_EXHAUSTED). Belge: "Don't retry
+    # this request". O faturalandırma hesabına bağlı BÜTÜN anahtarlar durur.
+    if http == 402:
+        return 'gecersiz', None, (ozet + ' — ön ödemeli kredi bitti: AI Studio\'dan kredi ekle')[:260]
     if http == 429 or durum == 'RESOURCE_EXHAUSTED':
         return ('gunluk' if gunluk else 'sinir'), bekle, ozet
+    # 400 FAILED_PRECONDITION: ücretsiz katman bu ülkede yok / faturalandırma gerekli
+    # (proje düzeyi; yeniden denemek işe yaramaz).
+    if durum == 'FAILED_PRECONDITION':
+        return 'gecersiz', None, (ozet + ' — ücretsiz katman bu bölgede yok ya da faturalandırma gerekli')[:260]
     if neden in ('API_KEY_INVALID', 'API_KEY_SERVICE_BLOCKED', 'API_KEY_HTTP_REFERRER_BLOCKED') \
             or 'API key not valid' in mesaj or 'API key expired' in mesaj \
             or http in (401, 403) or durum in ('PERMISSION_DENIED', 'UNAUTHENTICATED'):
+        # 403: yanlış/engellenmiş/sızmış anahtar, doğrulanmamış proje ya da ödenmemiş
+        # bakiye. Kısıtlanmamış eski (standart, AIza…) anahtarlar artık reddediliyor.
         return 'gecersiz', None, ozet
     # Model aşırı yoğun: anahtarın suçu değil, başka anahtar da aynı cevabı alır;
     # doğru hamle yedek modele geçmek (havuz.py).
-    if http == 503 or durum == 'UNAVAILABLE' or re.search(r'high demand|overloaded', mesaj, re.I):
+    # 500 INTERNAL için de belge "modeli değiştir, bekle, yeniden dene" diyor.
+    if http in (500, 503) or durum in ('UNAVAILABLE', 'INTERNAL') or re.search(r'high demand|overloaded', mesaj, re.I):
         return 'yogun', bekle, ozet
     if http == 404 or durum == 'NOT_FOUND':
         return 'model_yok', None, ozet          # model adı yanlış ya da kaldırılmış
@@ -434,11 +491,15 @@ class Gemini:
     istekte başka bir anahtar kullanıyor. uret() tek anahtarlı eski kullanım."""
 
     def __init__(self, anahtar: str = '', model: str = VARSAYILAN_MODEL, taban: str = VARSAYILAN_URL,
-                 zaman_asimi=(10, 60)):
+                 zaman_asimi=(10, 120)):
+        # Okuma zaman aşımı 120 sn: düşünen modeller uzun sürebiliyor; 504
+        # DEADLINE_EXCEEDED için belge "istemci zaman aşımını büyüt" diyor.
         self.anahtar, self.model = anahtar, model
         self.taban = taban.rstrip('/')
         self.zaman_asimi = zaman_asimi
         self._yerel = threading.local()
+        self._dusunmesiz = set()        # thinkingConfig'i reddeden modeller (öğrenilir)
+        self._sicakliksiz = set()       # temperature'ı reddeden modeller (öğrenilir)
 
     @property
     def url(self):
@@ -452,17 +513,45 @@ class Gemini:
     def uret(self, sistem: str, icerik: list, **k) -> str:
         return self.cagir(self.anahtar, self.model, sistem, icerik, **k)
 
+    def govde_kur(self, model, sistem, icerik, json_cikti=True, en_cok=1024, sicaklik=0.8) -> dict:
+        """generateContent gövdesi (aistudio.google.com/api-reference/generate-content):
+        systemInstruction, contents (user/model), generationConfig. temperature yalnız
+        destekleyen eski modellere; Gemini 3+ için thinkingConfig.thinkingLevel."""
+        gc = {'maxOutputTokens': int(en_cok)}
+        if json_cikti:
+            gc['responseMimeType'] = 'application/json'
+        if sicaklik is not None and sicaklik_destekli(model) and model not in self._sicakliksiz:
+            gc['temperature'] = sicaklik
+        duzey = dusunme_duzeyi(model)
+        if duzey and model not in self._dusunmesiz:
+            gc['thinkingConfig'] = {'thinkingLevel': duzey}
+        return {'systemInstruction': {'parts': [{'text': sistem}]}, 'contents': icerik, 'generationConfig': gc}
+
     def cagir(self, anahtar: str, model: str, sistem: str, icerik: list, *, json_cikti=True, en_cok=1024,
               sicaklik=0.8, kip='anahtar') -> str:
-        """kip: 'anahtar' → x-goog-api-key başlığı (klasik AIza… ve yeni AQ.… anahtarlar);
-        'bearer' → Authorization: Bearer (anahtar adresine hiç konmaz)."""
-        govde = {
-            'systemInstruction': {'parts': [{'text': sistem}]},
-            'contents': icerik,
-            'generationConfig': {'temperature': sicaklik, 'maxOutputTokens': en_cok},
-        }
-        if json_cikti:
-            govde['generationConfig']['responseMimeType'] = 'application/json'
+        """kip: 'anahtar' → x-goog-api-key başlığı (belgedeki yöntem; AIza… ve AQ.…);
+        'bearer' → Authorization: Bearer (belgede yok; havuz yalnız yedek olarak dener).
+
+        Uyarlanır: model thinkingConfig/temperature'ı 400 ile reddederse o alan bu model
+        için bırakılıp hemen yeniden denenir. Düşünme token'ları çıktı sınırını doldurup
+        yanıt boş dönerse (MAX_TOKENS) sınır büyütülüp bir kez daha denenir."""
+        for _ in range(4):
+            govde = self.govde_kur(model, sistem, icerik, json_cikti, en_cok, sicaklik)
+            try:
+                return self._tek(anahtar, model, govde, kip)
+            except _Uyarla as u:
+                if u.neden == 'dusunme':
+                    self._dusunmesiz.add(model)
+                    log.info('model %s düşünme ayarını kabul etmedi; onsuz gönderilecek', model)
+                elif u.neden == 'sicaklik':
+                    self._sicakliksiz.add(model)
+                elif u.neden == 'sinir' and en_cok < 8192:
+                    en_cok = min(8192, max(256, en_cok * 4))
+                else:
+                    raise YzHatasi('boş yanıt (MAX_TOKENS)', gecici=True, tur='gecici')
+        raise YzHatasi('istek uyarlanamadı', tur='diger')
+
+    def _tek(self, anahtar, model, govde, kip):
         url = '%s/v1beta/models/%s:generateContent' % (self.taban, model)
         try:
             y = self._oturum().post(url, json=govde, timeout=self.zaman_asimi,
@@ -475,6 +564,13 @@ class Gemini:
                 g = y.json()
             except ValueError:
                 g = None
+            if y.status_code == 400 and isinstance(g, dict):
+                mesaj = str(((g.get('error') or {}).get('message')) or '').lower()
+                gc = govde.get('generationConfig') or {}
+                if 'thinkingConfig' in gc and 'think' in mesaj:
+                    raise _Uyarla('dusunme')
+                if 'temperature' in gc and 'temperature' in mesaj:
+                    raise _Uyarla('sicaklik')
             tur, bekle, ozet = gemini_hatasi_coz(y.status_code, g)
             if not isinstance(g, dict):
                 ozet = ('%d %s' % (y.status_code, y.text[:160])).strip()
@@ -489,10 +585,21 @@ class Gemini:
             neden = ((v.get('promptFeedback') or {}).get('blockReason')) or 'aday yok'
             raise YzHatasi('engellendi: %s' % neden)
         parcalar = ((adaylar[0].get('content') or {}).get('parts')) or []
+        # Düşünce parçaları ("thought": true) yanıta katılmaz.
         metin = ''.join(p.get('text', '') for p in parcalar if isinstance(p, dict) and not p.get('thought'))
         if not metin.strip():
+            if adaylar[0].get('finishReason') == 'MAX_TOKENS':
+                raise _Uyarla('sinir')
             raise YzHatasi('boş yanıt (%s)' % adaylar[0].get('finishReason'), gecici=True, tur='gecici')
         return metin
+
+
+class _Uyarla(Exception):
+    """Gemini.cagir içi: isteği değiştirip hemen yeniden dene."""
+
+    def __init__(self, neden):
+        super().__init__(neden)
+        self.neden = neden
 
 
 # ================= YAPAY ZEKÂ =================
@@ -501,7 +608,7 @@ class Ayar:
     def __init__(self, ortam):
         self.anahtar = ortam.get('YZ_ANAHTAR') or ortam.get('GEMINI_API_KEY') or ''
         self.kapali = ortam.get('YZ_KAPALI') == '1'
-        self.model = ortam.get('YZ_MODEL') or VARSAYILAN_MODEL
+        self.model = guncel_model(ortam.get('YZ_MODEL') or VARSAYILAN_MODEL)
         self.yedekler = (yedek_listesi(ortam.get('YZ_YEDEK_MODELLER')) if ortam.get('YZ_YEDEK_MODELLER') is not None
                          else list(VARSAYILAN_YEDEKLER))
         self.url = ortam.get('YZ_URL') or VARSAYILAN_URL
@@ -574,9 +681,17 @@ class YapayZeka:
         if 'model' in a:
             m = self.db.oku('yapay/ayar/model')
             if isinstance(m, str) and MODEL_BICIMI.match(m):
-                self.ayar.model = m
+                yeni = guncel_model(m)
+                if yeni != m:
+                    log.warning('model %s Google tarafından kapatıldı/kullanımdan kalktı; %s\'e geçildi', m, yeni)
+                    self.db.yaz('yapay/ayar/model', yeni)
+                self.ayar.model = yeni
         if 'yedekModeller' in a:
-            self.ayar.yedekler = yedek_listesi(self.db.oku('yapay/ayar/yedekModeller'))
+            ham = self.db.oku('yapay/ayar/yedekModeller')
+            liste = yedek_listesi(ham)
+            if isinstance(ham, list) and [x for x in ham if x != '-'] != liste:
+                self.db.yaz('yapay/ayar/yedekModeller', liste or ['-'])
+            self.ayar.yedekler = liste
         if 'saatlik' in a:
             n = self.db.oku('yapay/ayar/saatlik')
             if isinstance(n, (int, float)) and 1 <= n <= 1000:
@@ -591,13 +706,16 @@ class YapayZeka:
         if model is not None:
             model = str(model).strip()
             if not MODEL_BICIMI.match(model):
-                raise ValueError('model adı geçersiz (ör. gemini-2.5-flash)')
+                raise ValueError('model adı geçersiz (ör. gemini-3.8-flash)')
+            if model in ESKI_MODELLER:
+                raise ValueError('%s Google tarafından kapatıldı/kullanımdan kalktı; yerine %s kullan'
+                                 % (model, ESKI_MODELLER[model]))
             self.db.yaz('yapay/ayar/model', model)
             self.ayar.model = model
         if yedekler is not None:
             liste = yedek_listesi(yedekler)
             if isinstance(yedekler, str) and yedekler.strip() and not liste:
-                raise ValueError('yedek model adları geçersiz (ör. gemini-2.5-flash-lite)')
+                raise ValueError('yedek model adları geçersiz (ör. gemini-3.5-flash-lite)')
             self.db.yaz('yapay/ayar/yedekModeller', liste or ['-'])   # boş liste: yedek yok
             self.ayar.yedekler = liste
         if saatlik is not None:
@@ -674,7 +792,9 @@ class YapayZeka:
                 son = e
                 if not e.gecici or deneme == 2 or self.dur.is_set():
                     break
-                self.dur.wait(self.ayar.deneme_bekle * (deneme + 1))
+                # Belge: üstel geri çekilme + rastgele "jitter" (herkes aynı anda denemesin).
+                taban = self.ayar.deneme_bekle * (2 ** deneme)
+                self.dur.wait(taban + random.uniform(0, taban / 2))
         self.sayac['hata'] += 1
         self.son_hata = str(son)[:200]
         raise son

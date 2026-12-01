@@ -70,6 +70,16 @@ class SahteGemini:
         if model in self.yok_modeller:
             return 404, {'error': {'code': 404, 'status': 'NOT_FOUND',
                                    'message': 'models/%s is not found for API version v1beta' % model}}
+        gc = govde.get('generationConfig') or {}
+        # Belgedeki kurallar (aistudio.google.com/api-reference/generate-content):
+        #  - thinkingLevel Gemini 3+ içindir; eski modelde ya da düşünmeyen modelde hata.
+        if 'thinkingConfig' in gc and (model.startswith('gemini-2') or 'dusunmesiz' in model):
+            return 400, {'error': {'code': 400, 'status': 'INVALID_ARGUMENT',
+                                   'message': 'Thinking level is not supported for this model.'}}
+        #  - düşünen model, çıktı sınırı çok küçükse yalnız düşünce üretip MAX_TOKENS ile biter.
+        if re.match(r'^gemini-[3-9]', model) and int(gc.get('maxOutputTokens') or 9999) < 48:
+            return 200, {'candidates': [{'content': {'role': 'model', 'parts': [{'text': '…', 'thought': True}]},
+                                         'finishReason': 'MAX_TOKENS'}]}
         if model in self.yogun_modeller:
             return 503, {'error': {'code': 503, 'status': 'UNAVAILABLE',
                                    'message': 'This model is currently experiencing high demand. Spikes in demand are '
